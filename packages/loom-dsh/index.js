@@ -215,6 +215,8 @@ export const internals = {
   getToken: () => SHARED.token,
   // isShellOrigin 声明在本块之后，闭包取（只引用，不在定义期求值）
   getShellOrigin: () => isShellOrigin,
+  getLog: () => SHARED.log,
+  getRouteCount: () => SHARED.routes.size,
 };
 
 // 同一台机器的几种写法：判同源时互相等价（见 sameOrigin）
@@ -411,16 +413,30 @@ export function apply(ctx, config = {}) {
   // （以前它在 300 行开外，谁想在 section 里引用就先撞 TDZ，于是只能裸调用，一抛就整轮完蛋）
   // 带级别、并且按大小轮转：这个文件原来只追加不清理，长到 98KB 也没人发现。
   // 级别只是个固定词，方便 `grep ERROR hook-errors.log` 跳过正常流水。
+  // 落盘本身也可能失败（磁盘满、文件被占用、轮转时 rename 撞上杀软）。以前这里是一句
+  // 空 catch：日志写不进去，错误就彻底消失——排查面板 403 时正是这么被坑的，只能靠猜。
+  // 现在退到 stderr，且每个进程只抱怨一次，免得刷屏把真正的现场冲走。
+  let stderrWarned = false;
   const hookLog = (err, note) => {
     if (!err && !note) return;
+    const level = err ? 'ERROR' : 'NOTE';
+    const body = err ? String(err?.stack ?? err) : String(note);
     try {
-      const level = err ? 'ERROR' : 'NOTE';
-      const body = err ? String(err?.stack ?? err) : String(note);
       appendRotating(
         path.join(path.dirname(dbPath), 'hook-errors.log'),
         `${new Date().toISOString()} ${level} ${body}\n`
       );
-    } catch {}
+    } catch (writeErr) {
+      if (stderrWarned) return;
+      stderrWarned = true;
+      try {
+        const why = String(/** @type {any} */ (writeErr)?.message ?? writeErr);
+        process.stderr.write(`[loom] hook-errors.log 写入失败，后续错误改走 stderr：${why}\n`);
+        process.stderr.write(`[loom] 原始错误：${body}\n`);
+      } catch {
+        /* stderr 也写不了，那就真没地方说了 */
+      }
+    }
   };
   SHARED.log = hookLog;
 
@@ -1703,16 +1719,24 @@ export function apply(ctx, config = {}) {
           })();
           const epochs = chronicle.epochs().map((e) => {
             if (e.destroyed) return { id: e.id, destroyed: true, bytes: 0, records: 0, ok: true };
+            // 文件不见了（被手删、被同步工具搬走）不该长得跟「空档案」一样：
+            // 这里如实标出来，配合下面的 ok 一起看。
             let bytes = 0;
+            /** @type {string|null} */
+            let missing = null;
             try {
               bytes = fs.statSync(path.join(chronicle.dir, 'epochs', `${e.id}.jsonl`)).size;
-            } catch {}
+            } catch (err) {
+              missing = String(/** @type {any} */ (err)?.code ?? err);
+            }
+            const verified = chronicle.verifyFast(e.id).ok;
             return {
               id: e.id,
               destroyed: false,
               bytes,
               records: chronicle.stats(e.id).records,
-              ok: chronicle.verifyFast(e.id).ok,
+              ok: missing === null && verified,
+              ...(missing === null ? {} : { missing }),
             };
           });
           let version = 'unknown';
@@ -1797,7 +1821,11 @@ export function apply(ctx, config = {}) {
         try {
           const snap = SHARED.live?.snapshot?.();
           if (snap) json = JSON.stringify(snap).replace(/</g, '\\u003c');
-        } catch {}
+        } catch (err) {
+          // 快照失败只影响首屏预填，面板会自己再拉一次 /loom/state；但不能悄无声息，
+          // 否则「首屏一直是空的」会被误当成前端 bug。
+          SHARED.log?.(err, 'seed snapshot failed');
+        }
         const tag = `<script>window.__LOOM_SEED__=${json};window.__LOOM_TOKEN__=${JSON.stringify(SHARED.token)};</script></head>`;
         return html.includes('</head>') ? html.replace('</head>', tag) : html + tag;
       });
@@ -1830,20 +1858,28 @@ export function apply(ctx, config = {}) {
               hot: hotNow,
               verify: () => {
                 const rows = chronicle.epochs().map((e) => {
-                  if (e.destroyed) return { ok: true, events: 0 };
+                  if (e.destroyed) return { ok: true, events: 0, destroyed: true };
                   const v = chronicle.verify(e.id);
+                  // 读不出来（密钥没了 / 文件坏了）不能当成「这个 epoch 是空的」：
+                  // 以前这里吞掉异常填 0，于是整份档案解不开也报 ok:true、events:0，
+                  // 看似一切正常，其实一条都读不出来。
                   let n = 0;
+                  /** @type {string|null} */
+                  let readError = null;
                   try {
                     n = chronicle.read(e.id).length;
-                  } catch {
-                    n = 0;
+                  } catch (readErr) {
+                    readError = String(/** @type {any} */ (readErr)?.message ?? readErr);
+                    SHARED.log?.(readErr, `chronicle.read(${e.id}) in memory_verify`);
                   }
-                  return { ok: v.ok, events: n };
+                  const row = { ok: v.ok && readError === null, events: n };
+                  return readError === null ? row : { ...row, error: readError };
                 });
                 return {
                   ok: rows.every((r) => r.ok),
                   epochs: rows.length,
                   events: rows.reduce((n, r) => n + r.events, 0),
+                  failed: rows.filter((r) => !r.ok).length,
                   current: epoch,
                 };
               },
@@ -2049,12 +2085,18 @@ export function apply(ctx, config = {}) {
       const limit = Number(args.limit ?? 10);
       if (!q) return { ok: false, reason: '给个关键词' };
       const hits = [];
+      // 读不出来的 epoch 要如实报出来：「没搜到」和「这段档案根本解不开」是两件事，
+      // 以前一律 continue，用户只会以为记忆里没有这句话。
+      /** @type {Array<{epoch:string,error:string}>} */
+      const skipped = [];
       for (const e of chronicle.epochs()) {
         if (e.destroyed) continue;
         let events = [];
         try {
           events = chronicle.read(e.id);
-        } catch {
+        } catch (err) {
+          skipped.push({ epoch: e.id, error: String(/** @type {any} */ (err)?.message ?? err) });
+          SHARED.log?.(err, `chronicle.read(${e.id}) in memory_archive_search`);
           continue;
         }
         for (const ev of events) {
@@ -2068,7 +2110,9 @@ export function apply(ctx, config = {}) {
         }
         if (hits.length >= limit) break;
       }
-      return { ok: true, hits, total: hits.length };
+      return skipped.length
+        ? { ok: true, hits, total: hits.length, skipped }
+        : { ok: true, hits, total: hits.length };
     },
   });
 
@@ -2162,19 +2206,27 @@ export function apply(ctx, config = {}) {
       const rows = epochs.map((e) => {
         if (e.destroyed) return { id: e.id, destroyed: true, events: 0, ok: true };
         const v = chronicle.verify(e.id);
+        // 读不出来（密钥没了 / 文件被改）不能只把条数写成 -1 还报 ok：
+        // 「链自洽」和「解不开」是两件事，后者必须让 ok 变 false 并带上原因。
         let events = 0;
+        /** @type {string|null} */
+        let error = null;
         try {
           events = chronicle.read(e.id).length;
-        } catch {
+        } catch (readErr) {
           events = -1;
+          error = String(/** @type {any} */ (readErr)?.message ?? readErr);
+          SHARED.log?.(readErr, `chronicle.read(${e.id}) in memory_verify`);
         }
-        return { id: e.id, destroyed: false, events, ok: v.ok };
+        const row = { id: e.id, destroyed: false, events, ok: v.ok && error === null };
+        return error === null ? row : { ...row, error };
       });
       const events = rows.reduce((n, r) => n + Math.max(0, r.events), 0);
       return {
         ok: rows.every((r) => r.ok),
         events,
         epochs: rows.length,
+        failed: rows.filter((r) => !r.ok).length,
         current: epoch,
         detail: rows,
       };
