@@ -28,6 +28,8 @@ import { exportBundle, bundleToZip, importBundle, zipToBundle } from './vendor/b
 import { SqliteLedger } from './vendor/sqlite-ledger.js';
 import { SETTING_SPECS, normalizeSetting, validateChange } from './vendor/settings.js';
 import { appendRotating } from './vendor/logfile.js';
+// 自检负载的构造独立成文件：一百多行埋在路由闭包里既不好测，也不好读。
+import { buildDiagnostics } from './lib/diagnostics.js';
 
 const text = (s) => [{ type: 'text', text: String(s) }];
 
@@ -1688,78 +1690,12 @@ export function apply(ctx, config = {}) {
       path: '/loom/diagnostics',
       handler: async (req, res) => {
         try {
-          const dbBytes = (ext) => {
-            try {
-              return fs.statSync(dbPath + ext).size;
-            } catch {
-              return 0;
-            }
-          };
-          const logPath = path.join(path.dirname(dbPath), 'hook-errors.log');
-          const logInfo = (() => {
-            try {
-              const size = fs.statSync(logPath).size;
-              // 只读尾部 8KB：日志可能已经被写坏成大文件，自检不能跟着变慢
-              const fd = fs.openSync(logPath, 'r');
-              let tail = '';
-              try {
-                const len = Math.min(size, 8192);
-                const buf = Buffer.alloc(len);
-                fs.readSync(fd, buf, 0, len, Math.max(0, size - len));
-                tail = buf.toString('utf8');
-              } finally {
-                fs.closeSync(fd);
-              }
-              const lines = tail.split(String.fromCharCode(10)).filter(Boolean);
-              const lastError = [...lines].reverse().find((l) => l.includes(' ERROR ')) ?? null;
-              return { path: logPath, bytes: size, lastError };
-            } catch {
-              return { path: logPath, bytes: 0, lastError: null };
-            }
-          })();
-          const epochs = chronicle.epochs().map((e) => {
-            if (e.destroyed) return { id: e.id, destroyed: true, bytes: 0, records: 0, ok: true };
-            // 文件不见了（被手删、被同步工具搬走）不该长得跟「空档案」一样：
-            // 这里如实标出来，配合下面的 ok 一起看。
-            let bytes = 0;
-            /** @type {string|null} */
-            let missing = null;
-            try {
-              bytes = fs.statSync(path.join(chronicle.dir, 'epochs', `${e.id}.jsonl`)).size;
-            } catch (err) {
-              missing = String(/** @type {any} */ (err)?.code ?? err);
-            }
-            const verified = chronicle.verifyFast(e.id).ok;
-            return {
-              id: e.id,
-              destroyed: false,
-              bytes,
-              records: chronicle.stats(e.id).records,
-              ok: missing === null && verified,
-              ...(missing === null ? {} : { missing }),
-            };
-          });
-          let version = 'unknown';
-          try {
-            version = String(
-              JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
-                .version
-            );
-          } catch {}
-          const counts = (() => {
-            try {
-              return ledger.stats();
-            } catch {
-              return { total: 0, byKind: {} };
-            }
-          })();
-          const payload = {
-            ok: true,
-            at: new Date().toISOString(),
-            version,
-            node: process.versions.node,
-            pid: process.pid,
-            uptimeSec: Math.round(process.uptime()),
+          const payload = buildDiagnostics({
+            dbPath,
+            epoch,
+            chronicle,
+            ledger,
+            config,
             gate: {
               // 令牌本身绝不外泄：只说在不在
               tokenSet: typeof SHARED.token === 'string' && SHARED.token.length >= 16,
@@ -1767,39 +1703,7 @@ export function apply(ctx, config = {}) {
               shellOrigins: ['dsh-app://app'],
               deniedDistinct: SHARED.denySeen.size,
             },
-            db: {
-              path: dbPath,
-              bytes: dbBytes(''),
-              walBytes: dbBytes('-wal'),
-              schemaVersion: (() => {
-                try {
-                  return ledger.schemaVersion();
-                } catch {
-                  return null;
-                }
-              })(),
-              total: counts.total,
-              byKind: counts.byKind,
-            },
-            chronicle: {
-              dir: chronicle.dir,
-              epoch,
-              verifyOk: epochs.every((e) => e.ok),
-              epochs,
-            },
-            log: logInfo,
-            // 默认值写在这里而不是指望 config 一定有 —— 宿主没填的项在 apply 时
-            // 就是 undefined，JSON 里整个键会消失，自检反而看不出「实际在用什么」。
-            // 这些数字必须和上面 Config schema 的 .default(...) 保持一致。
-            config: {
-              budget: config.budget ?? 300,
-              hotBytes: config.hotBytes ?? 2048,
-              autoCapture: config.autoCapture ?? true,
-              memoryScope: config.memoryScope ?? 'shared',
-              scope: config.scope ?? 'global',
-              render: config.render ?? 'legend',
-            },
-          };
+          });
           res.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
