@@ -1658,10 +1658,136 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(snapshotForPanel()));
         } catch (e) {
           res.writeHead(500, { 'content-type': 'application/json' });
+
           res.end(JSON.stringify({ ok: false, code: ERR.internal, error: e.message }));
         }
       },
     });
+
+    // 自检端点：出问题时先看这里，不必再让用户手动 cat 日志。
+    // 只读、便宜（全是 O(1) 计数与增量验链），并且**不放任何秘密**：
+    // 令牌只说「有」，档案只说「多少条、链对不对」。
+    safeRegister({
+      kind: 'exact',
+      path: '/loom/diagnostics',
+      handler: async (req, res) => {
+        try {
+          const dbBytes = (ext) => {
+            try {
+              return fs.statSync(dbPath + ext).size;
+            } catch {
+              return 0;
+            }
+          };
+          const logPath = path.join(path.dirname(dbPath), 'hook-errors.log');
+          const logInfo = (() => {
+            try {
+              const size = fs.statSync(logPath).size;
+              // 只读尾部 8KB：日志可能已经被写坏成大文件，自检不能跟着变慢
+              const fd = fs.openSync(logPath, 'r');
+              let tail = '';
+              try {
+                const len = Math.min(size, 8192);
+                const buf = Buffer.alloc(len);
+                fs.readSync(fd, buf, 0, len, Math.max(0, size - len));
+                tail = buf.toString('utf8');
+              } finally {
+                fs.closeSync(fd);
+              }
+              const lines = tail.split(String.fromCharCode(10)).filter(Boolean);
+              const lastError = [...lines].reverse().find((l) => l.includes(' ERROR ')) ?? null;
+              return { path: logPath, bytes: size, lastError };
+            } catch {
+              return { path: logPath, bytes: 0, lastError: null };
+            }
+          })();
+          const epochs = chronicle.epochs().map((e) => {
+            if (e.destroyed) return { id: e.id, destroyed: true, bytes: 0, records: 0, ok: true };
+            let bytes = 0;
+            try {
+              bytes = fs.statSync(path.join(chronicle.dir, 'epochs', `${e.id}.jsonl`)).size;
+            } catch {}
+            return {
+              id: e.id,
+              destroyed: false,
+              bytes,
+              records: chronicle.stats(e.id).records,
+              ok: chronicle.verifyFast(e.id).ok,
+            };
+          });
+          let version = 'unknown';
+          try {
+            version = String(
+              JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+                .version
+            );
+          } catch {}
+          const counts = (() => {
+            try {
+              return ledger.stats();
+            } catch {
+              return { total: 0, byKind: {} };
+            }
+          })();
+          const payload = {
+            ok: true,
+            at: new Date().toISOString(),
+            version,
+            node: process.versions.node,
+            pid: process.pid,
+            uptimeSec: Math.round(process.uptime()),
+            gate: {
+              // 令牌本身绝不外泄：只说在不在
+              tokenSet: typeof SHARED.token === 'string' && SHARED.token.length >= 16,
+              ownOrigin,
+              shellOrigins: ['dsh-app://app'],
+              deniedDistinct: SHARED.denySeen.size,
+            },
+            db: {
+              path: dbPath,
+              bytes: dbBytes(''),
+              walBytes: dbBytes('-wal'),
+              schemaVersion: (() => {
+                try {
+                  return ledger.schemaVersion();
+                } catch {
+                  return null;
+                }
+              })(),
+              total: counts.total,
+              byKind: counts.byKind,
+            },
+            chronicle: {
+              dir: chronicle.dir,
+              epoch,
+              verifyOk: epochs.every((e) => e.ok),
+              epochs,
+            },
+            log: logInfo,
+            // 默认值写在这里而不是指望 config 一定有 —— 宿主没填的项在 apply 时
+            // 就是 undefined，JSON 里整个键会消失，自检反而看不出「实际在用什么」。
+            // 这些数字必须和上面 Config schema 的 .default(...) 保持一致。
+            config: {
+              budget: config.budget ?? 300,
+              hotBytes: config.hotBytes ?? 2048,
+              autoCapture: config.autoCapture ?? true,
+              memoryScope: config.memoryScope ?? 'shared',
+              scope: config.scope ?? 'global',
+              render: config.render ?? 'legend',
+            },
+          };
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+            'access-control-allow-origin': '*',
+          });
+          res.end(JSON.stringify(payload));
+        } catch (e) {
+          replyError(res, { 'access-control-allow-origin': '*' }, e);
+        }
+      },
+    });
+
     // 首屏种子：路由万一被鉴权挡住，面板也先有数据可看
     // 同一个理由：只装一次，取当前实例的快照（否则每次重载都往 </head> 里多插一段）
     if (typeof web.tapIndex === 'function' && !SHARED.seedInstalled) {

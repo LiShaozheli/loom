@@ -87,9 +87,13 @@ function sink() {
 
 function withDb(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-reload-'));
-  return Promise.resolve(fn(path.join(dir, 'loom.db'))).finally(() =>
-    fs.rmSync(dir, { recursive: true, force: true })
-  );
+  return Promise.resolve(fn(path.join(dir, 'loom.db'))).finally(() => {
+    // 清理失败不能盖住真正的断言错误：Windows 上 sqlite 句柄没关就是 EBUSY，
+    // 而它曾经把「路由数应该是 10」这类断言失败伪装成 EBUSY，白查半小时。
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  });
 }
 
 test('旧实例 dispose 之后，它的 section 读到的是新实例的热记忆', () =>
@@ -192,7 +196,7 @@ test('插件卸载期间路由给出 503，重新加载后复用旧路由继续�
   withDb(async (dbPath) => {
     const server = makeServer();
     const a = boot(dbPath, server);
-    assert.equal(server.routes.size, 10);
+    assert.equal(server.routes.size, 11);
 
     // 卸载：SHARED.live 置空，但路由还挂在 webServer 上
     a.dispose();
@@ -201,7 +205,7 @@ test('插件卸载期间路由给出 503，重新加载后复用旧路由继续�
     assert.equal(gap.got.status, 503, '卸载期间应该是可读的 503，而不是空响应');
     assert.match(gap.got.body, /停用|重载/);
 
-    // 重新加载：10 条全部撞 duplicate exact route，必须安静吞掉
+    // 重新加载：11 条全部撞 duplicate exact route，必须安静吞掉
     let threw = null;
     let b = null;
     try {
@@ -210,7 +214,7 @@ test('插件卸载期间路由给出 503，重新加载后复用旧路由继续�
       threw = err;
     }
     assert.equal(threw, null, `duplicate 不能抛出来：${threw?.message ?? ''}`);
-    assert.equal(server.routes.size, 10, '路由集合不变，也没有重复');
+    assert.equal(server.routes.size, 11, '路由集合不变，也没有重复');
 
     const after = sink();
     await server.routes

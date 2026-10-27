@@ -213,3 +213,30 @@ test('坏 JSON 与未知设置键各自带上错误码', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('自检端点：真端口可读，shape 稳定，且不外泄令牌', async () => {
+  const { dir, routes, cleanups } = boot();
+  try {
+    await withServer(routes, async (base) => {
+      const r = await hit(base, '/loom/diagnostics', { headers: { origin: SHELL_ORIGIN } });
+      assert.equal(r.status, 200, r.text.slice(0, 300));
+      const d = r.json;
+      assert.ok(d, '应返回 JSON');
+      assert.equal(d.ok, true);
+      // 令牌是这轮唯一的秘密：只能说「有」，绝不能说「是什么」
+      assert.equal(d.gate.tokenSet, true);
+      assert.ok(!r.text.includes(internals.getToken()), '响应里不能出现令牌');
+      assert.equal(typeof d.db.schemaVersion, 'number', '库版本应是数字');
+      assert.equal(typeof d.db.total, 'number');
+      assert.equal(typeof d.chronicle.verifyOk, 'boolean');
+      assert.ok(Array.isArray(d.chronicle.epochs));
+      // 没填的配置项也必须给出「实际生效值」，否则自检看不出在用哪一档
+      assert.equal(d.config.budget, 300);
+      assert.equal(d.config.render, 'legend');
+      assert.equal(d.log.path, path.join(dir, 'hook-errors.log'));
+    });
+  } finally {
+    for (const c of cleanups) c();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
