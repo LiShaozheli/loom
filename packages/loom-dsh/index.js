@@ -63,6 +63,9 @@ if (typeof SHARED.token !== 'string' || SHARED.token.length < 16) {
   SHARED.token = crypto.randomBytes(16).toString('hex');
 }
 
+// 同一台机器的几种写法：判同源时互相等价（见 sameOrigin）
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0']);
+
 // ---- 打开的库：按路径去重 + 引用计数 ----
 // 宿主重载插件时新旧两个实例会短暂并存，旧实例的 prompt section 可能还活着。
 // 各自开一个连接不算错，各自 close 才是灾难：一个关掉，另一个就用不了了。
@@ -786,6 +789,24 @@ export function apply(ctx, config = {}) {
     })();
 
     /**
+     * 两个 origin 是不是同一台机器上的同一个服务。
+     * 环回地址（127.0.0.1 / localhost / [::1] / 0.0.0.0）互相等价，端口必须一致。
+     */
+    const sameOrigin = (a, b) => {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      try {
+        const ua = new URL(a);
+        const ub = new URL(b);
+        if (ua.protocol !== ub.protocol) return false;
+        if (ua.port !== ub.port) return false;
+        return LOOPBACK.has(ua.hostname) && LOOPBACK.has(ub.hostname);
+      } catch {
+        return false;
+      }
+    };
+
+    /**
      * 访问门禁。所有路由共用这一个判断（在 dispatch 里），不各写一遍。
      *
      * 为什么必须有：这些路由能读全量记忆、能改配置、能删、能导入 ——
@@ -812,7 +833,13 @@ export function apply(ctx, config = {}) {
       if (token && token === SHARED.token) return null;
       const origin = req?.headers?.origin;
       if (!origin) return null;
-      if (ownOrigin && origin === ownOrigin) return null;
+      // 同源判定。127.0.0.1 / localhost / [::1] 是同一台机器的三种写法：
+      // 页面从 localhost:2277 打开、宿主自认 127.0.0.1:2277，按字符串比就
+      // 判成跨源 —— 面板每个 POST 都 403（真踩过）。所以按 host+port 比，
+      // 环回地址互相等价；再用请求自己的 Host 头兜底（getOrigin 拿不到时）。
+      if (sameOrigin(origin, ownOrigin)) return null;
+      const hostHeader = String(req?.headers?.host ?? '');
+      if (hostHeader && sameOrigin(origin, 'http://' + hostHeader)) return null;
       return 'cross-origin';
     };
 

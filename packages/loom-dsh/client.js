@@ -188,6 +188,10 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
 
     /** 从传输层推导宿主地址：键名叫 streamBaseUrl 这种，猜不完，所以取所有字符串值 */
     function hostOrigin() {
+      // 页面自己就是宿主发出来的（http/https）时，直接用页面 origin：
+      // 从 boot/transport 里捞出来的可能是 127.0.0.1 而页面在 localhost，
+      // 那样每个请求都变成跨源，服务端门禁认不出同源 —— 面板 403。
+      if (/^https?:$/.test(location.protocol)) return location.origin;
       const pick = [];
       const t = window.__DSH_TRANSPORT__;
       if (typeof t === 'string') pick.push(t);

@@ -16,14 +16,14 @@ import { apply } from '../../loom-dsh/index.js';
 
 const OWN_ORIGIN = 'http://127.0.0.1:10182';
 
-function boot() {
+function boot({ ownOrigin = OWN_ORIGIN } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-auth-'));
   const tools = new Map();
   const routes = new Map();
   const web = {
     register: (r) => (routes.set(r.path, r), () => {}),
     tapIndex: () => () => {},
-    getOrigin: () => OWN_ORIGIN,
+    getOrigin: () => ownOrigin,
   };
   const base = {
     tools: { register: (d) => tools.set(d.name, d) },
@@ -106,6 +106,30 @@ test('沙箱 iframe（Origin: null）也挡', async () => {
   const { routes } = boot();
   const r = await call(routes.get('/loom/state'), { headers: { origin: 'null' } });
   assert.equal(r.status, 403);
+});
+
+test('环回地址互相等价：从 localhost 打开面板不算跨源', async () => {
+  const { routes } = boot();
+  const r = await call(routes.get('/loom/state'), {
+    headers: { origin: 'http://localhost:10182' },
+  });
+  assert.equal(r.status, 200, '127.0.0.1 与 localhost 是同一台机器的两种写法');
+});
+
+test('端口不同的环回地址仍然算跨源', async () => {
+  const { routes } = boot();
+  const r = await call(routes.get('/loom/state'), {
+    headers: { origin: 'http://localhost:9999' },
+  });
+  assert.equal(r.status, 403);
+});
+
+test('宿主没实现 getOrigin 时，用请求自己的 Host 头兜底', async () => {
+  const { routes } = boot({ ownOrigin: '' });
+  const r = await call(routes.get('/loom/state'), {
+    headers: { origin: 'http://192.168.1.5:8080', host: '192.168.1.5:8080' },
+  });
+  assert.equal(r.status, 200);
 });
 
 test('令牌对了就放行（面板就是这么访问的）', async () => {
