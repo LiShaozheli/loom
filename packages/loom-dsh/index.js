@@ -84,6 +84,139 @@ function shouldLogDenial(key, now = Date.now()) {
   return { log: true, repeat };
 }
 
+/**
+ * 稳定的机器可读错误码。
+ * 面板（以及以后的任何调用方）按 `code` 判分支，`error` 文本只给人看 ——
+ * 之前是靠中文串匹配（`error.includes('跨源')`），改一句文案就悄悄改了行为。
+ */
+const ERR = Object.freeze({
+  crossOrigin: 'E_CROSS_ORIGIN',
+  notReady: 'E_NOT_READY',
+  internal: 'E_INTERNAL',
+  bodyTooLarge: 'E_BODY_TOO_LARGE',
+  badJson: 'E_BAD_JSON',
+  badArgument: 'E_BAD_ARGUMENT',
+  unknownSetting: 'E_UNKNOWN_SETTING',
+  notFound: 'E_NOT_FOUND',
+  unavailable: 'E_UNAVAILABLE',
+  badArchive: 'E_BAD_ARCHIVE',
+});
+
+/**
+ * 请求体上限。这两个数字是安全边界，不是性能参数：
+ * 原来每个写路由都是 `for await (chunk) raw += chunk`，没有上限 ——
+ * 本机任意进程（或一个被 XSS 的页面，带上令牌）发一个 4GB 的 body，
+ * 就能把宿主进程撑到 OOM。分两档：配置项是几百字节的 JSON，
+ * 导入是用户自己选的 zip，给到 64MB 已经远超真实档案（实测 < 5MB）。
+ */
+const BODY_LIMITS = Object.freeze({
+  json: 1024 * 1024,
+  import: 64 * 1024 * 1024,
+});
+
+/**
+ * 一个能直接变成 HTTP 响应的错误：带着状态码和稳定错误码一起抛。
+ * 用抛而不是返回 {ok:false}：调用点的 catch 已经存在，一处兜住即可，
+ * 也不用在 checkJs 下跟联合类型的收窄搏斗。
+ */
+class HttpError extends Error {
+  /**
+   * @param {number} status
+   * @param {string} code
+   * @param {string} message
+   */
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * 读请求体，带硬上限。
+ * 超限时不立刻抛：先把剩余字节**丢弃**地读完（有界，最多 hardCap），
+ * 这样仍然能正常回 413 给调用方；只有连丢弃都超预算才断连接。
+ * （直接从流里 return 会被 Node 判成提前销毁 socket，客户端只会看到 ECONNRESET，
+ *   拿不到 413 —— 报错信息就丢了。）
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} maxBytes
+ * @returns {Promise<Buffer>}
+ */
+async function readBody(req, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const hardCap = maxBytes * 4 + 65536;
+  for await (const chunk of req) {
+    total += /** @type {Buffer} */ (chunk).length;
+    if (total <= maxBytes) chunks.push(/** @type {Buffer} */ (chunk));
+    else if (total > hardCap) {
+      try {
+        req.destroy();
+      } catch {}
+      break;
+    }
+  }
+  if (total > maxBytes) {
+    throw new HttpError(413, ERR.bodyTooLarge, `请求体过大：${total} 字节，上限 ${maxBytes} 字节`);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * 读请求体并解析成 JSON 对象。
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} maxBytes
+ * @returns {Promise<Record<string, any>>}
+ */
+async function readJson(req, maxBytes) {
+  const text = (await readBody(req, maxBytes)).toString('utf8').trim();
+  if (!text) return {};
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, ERR.badJson, '请求体不是合法 JSON');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, ERR.badJson, '请求体必须是 JSON 对象');
+  }
+  return value;
+}
+
+/**
+ * 把 HttpError 变成响应；不是 HttpError 就按 500 内部错误处理。
+ * @param {import('node:http').ServerResponse} res
+ * @param {Record<string, string>} headers
+ * @param {unknown} e
+ * @returns {void}
+ */
+function replyError(res, headers, e) {
+  const err = e instanceof HttpError ? e : null;
+  const status = err ? err.status : 500;
+  const code = err ? err.code : ERR.internal;
+  const error = String(/** @type {any} */ (e)?.message ?? e);
+  try {
+    if (!res.headersSent) res.writeHead(status, headers);
+    res.end(JSON.stringify({ ok: false, code, error }));
+  } catch {}
+}
+
+/**
+ * 测试与诊断用的只读把手。
+ * 门禁和请求体上限这类东西，只有「真起一个端口、真发请求」才验证得了，
+ * 所以必须能从外部拿到令牌和常量 —— 但这不是 API，生产代码不要依赖它。
+ */
+export const internals = {
+  ERR,
+  BODY_LIMITS,
+  readBody,
+  readJson,
+  getToken: () => SHARED.token,
+  // isShellOrigin 声明在本块之后，闭包取（只引用，不在定义期求值）
+  getShellOrigin: () => isShellOrigin,
+};
+
 // 同一台机器的几种写法：判同源时互相等价（见 sameOrigin）
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0']);
 
@@ -907,13 +1040,13 @@ export function apply(ctx, config = {}) {
       const dispatch = async (req, res) => {
         const handler = SHARED.routes.get(p);
         // 插件被卸载/正在重载：给一个能看懂的答案，别让浏览器等到超时
-        const bail = (code, error) => {
+        const bail = (code, error, errid) => {
           try {
             if (!res.headersSent) res.writeHead(code, CORS_JSON);
-            res.end(JSON.stringify({ ok: false, error }));
+            res.end(JSON.stringify({ ok: false, code: errid, error }));
           } catch {}
         };
-        if (!SHARED.live) return bail(503, 'loom 插件已停用或正在重载，稍后再试');
+        if (!SHARED.live) return bail(503, 'loom 插件已停用或正在重载，稍后再试', ERR.notReady);
         const blocked = denied(req);
         if (blocked) {
           // 403 是「看不清现场就没法修」的那类故障：把 origin / host / 有没有
@@ -932,15 +1065,19 @@ export function apply(ctx, config = {}) {
               'route denied'
             );
           }
-          return bail(403, `拒绝访问：跨源请求（origin=${origin}）没有携带 x-loom-token`);
+          return bail(
+            403,
+            `拒绝访问：跨源请求（origin=${origin}）没有携带 x-loom-token`,
+            ERR.crossOrigin
+          );
         }
-        if (typeof handler !== 'function') return bail(503, 'loom 路由还没有就绪');
+        if (typeof handler !== 'function') return bail(503, 'loom 路由还没有就绪', ERR.notReady);
         try {
           return await handler(req, res);
         } catch (err) {
           // handler 自己没兜住的异常，绝不能变成"空响应"（浏览器只会报 ERR_EMPTY_RESPONSE）
           hookLog(err, `route crashed: ${p}`);
-          return bail(500, String(err?.message ?? err));
+          return bail(500, String(err?.message ?? err), ERR.internal);
         }
       };
 
@@ -972,29 +1109,43 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(obj));
         };
         try {
-          let raw = '';
-          for await (const chunk of req) raw += chunk;
-          const body = JSON.parse(raw || '{}');
+          const body = await readJson(req, BODY_LIMITS.json);
           const key = String(body.key ?? '');
           // 白名单以 SETTING_SPECS 为唯一来源：加一个设置项只改那张表
-          if (!SETTING_SPECS[key]) return reply(400, { ok: false, error: '不可设置的键：' + key });
+          if (!SETTING_SPECS[key])
+            return reply(400, {
+              ok: false,
+              code: ERR.unknownSetting,
+              error: '不可设置的键：' + key,
+            });
+
+          const value = body.value;
+          // 校验放在写之前，并且校验的是「当前配置 + 本次改动」后的整份配置：
+          // 一项不合规就整次拒绝，磁盘上那份能用的配置原样保留。
+          // 顺序有意放在「找 configEditor」之前：入参不合法的请求，
+          // 该回 400（请求的错），而不是 503（宿主的错）。
+          const pre = normalizeSetting(key, value);
+          if (!pre.ok) return reply(400, { ok: false, code: ERR.badArgument, error: pre.error });
 
           const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
           if (!editor?.edit || !editor?.entries)
-            return reply(503, { ok: false, error: '本宿主没有 configEditor' });
+            return reply(503, {
+              ok: false,
+              code: ERR.unavailable,
+              error: '本宿主没有 configEditor',
+            });
 
           const list = editor.entries();
           const entry =
             list.find((e) => e?.options?.id === 'loom-memory') ??
             list.find((e) => e?.id === 'loom-memory') ??
             list.find((e) => e?.name === 'loom-memory');
-          if (!entry) return reply(404, { ok: false, error: '找不到 loom-memory 这一行配置' });
-
-          const value = body.value;
-          // 校验放在写之前，并且校验的是「当前配置 + 本次改动」后的整份配置：
-          // 一项不合规就整次拒绝，磁盘上那份能用的配置原样保留。
-          const pre = normalizeSetting(key, value);
-          if (!pre.ok) return reply(400, { ok: false, error: pre.error });
+          if (!entry)
+            return reply(404, {
+              ok: false,
+              code: ERR.notFound,
+              error: '找不到 loom-memory 这一行配置',
+            });
 
           let applied = null;
           try {
@@ -1007,7 +1158,12 @@ export function apply(ctx, config = {}) {
               return check.merged;
             });
           } catch (e) {
-            if (e?.invalidSetting) return reply(400, { ok: false, error: String(e.message) });
+            if (e?.invalidSetting)
+              return reply(400, {
+                ok: false,
+                code: ERR.badArgument,
+                error: String(e.message),
+              });
             // 宿主重载插件时的告警（别的插件重复注册之类）会当成异常抛出来。
             // 配置已经写进文件了，重载没走完不等于保存失败 —— 报成失败会让人
             // 反复点保存，而真正该做的是重启。分开说清楚。
@@ -1044,17 +1200,13 @@ export function apply(ctx, config = {}) {
               : '已保存；部分设置需要重启或刷新页面生效',
           });
         } catch (e) {
-          return reply(500, { ok: false, error: String(e?.message ?? e) });
+          return replyError(res, cors, e);
         }
       },
     });
 
     // 写操作统一入口：/loom/forget、/loom/doc-save、/loom/import
-    const readBody = async (req) => {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      return Buffer.concat(chunks);
-    };
+    // 读取统一走模块级 readJson/readBody（带 body 上限），这里不再各自实现。
 
     safeRegister({
       kind: 'exact',
@@ -1071,10 +1223,11 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(obj));
         };
         try {
-          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          const body = await readJson(req, BODY_LIMITS.json);
           const key = String(body.id ?? '').trim();
+          if (!key) return reply(400, { ok: false, code: ERR.badArgument, error: '缺少 id' });
           const claim = ledger.get(key) ?? ledger.active().find((c) => c.id.startsWith(key));
-          if (!claim) return reply(404, { ok: false, error: '找不到这条记忆' });
+          if (!claim) return reply(404, { ok: false, code: ERR.notFound, error: '找不到这条记忆' });
           ledger.supersede(claim.id, null, body.reason ?? '面板删除');
           for (const d of ledger.docsByBody(claim.body)) ledger.setDocCold(d.id, true);
           chronicle.append(epoch, {
@@ -1084,7 +1237,7 @@ export function apply(ctx, config = {}) {
           });
           return reply(200, { ok: true, id: claim.id.slice(0, 8) });
         } catch (e) {
-          return reply(500, { ok: false, error: String(e?.message ?? e) });
+          return replyError(res, cors, e);
         }
       },
     });
@@ -1104,11 +1257,13 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(obj));
         };
         try {
-          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          const body = await readJson(req, BODY_LIMITS.json);
           const title = String(body.title ?? '').trim();
           const docText = String(body.body ?? '');
-          if (!title) return reply(400, { ok: false, error: '标题不能为空' });
-          if (!docText.trim()) return reply(400, { ok: false, error: '正文不能为空' });
+          if (!title)
+            return reply(400, { ok: false, code: ERR.badArgument, error: '标题不能为空' });
+          if (!docText.trim())
+            return reply(400, { ok: false, code: ERR.badArgument, error: '正文不能为空' });
           const doc = ledger.putDoc({
             id: body.id || undefined,
             title,
@@ -1118,7 +1273,7 @@ export function apply(ctx, config = {}) {
           chronicle.append(epoch, { doc: doc.id, title: doc.title, at: Date.now() });
           return reply(200, { ok: true, id: doc.id, title: doc.title, chars: doc.body.length });
         } catch (e) {
-          return reply(500, { ok: false, error: String(e?.message ?? e) });
+          return replyError(res, cors, e);
         }
       },
     });
@@ -1138,12 +1293,18 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(obj));
         };
         try {
-          const buf = await readBody(req);
-          if (!buf.length) return reply(400, { ok: false, error: '空文件' });
-          const counts = importBundle(ledger, zipToBundle(buf));
+          const raw = await readBody(req, BODY_LIMITS.import);
+          if (!raw.length) return reply(400, { ok: false, code: ERR.badArgument, error: '空文件' });
+          const counts = importBundle(ledger, zipToBundle(raw));
           return reply(200, { ok: true, counts });
         } catch (e) {
-          return reply(400, { ok: false, error: String(e?.message ?? e) });
+          // 体积超限/JSON 坏掉是 HttpError，要原样回 413/400；其余当压缩包坏了解释
+          if (e instanceof HttpError) return replyError(res, cors, e);
+          return reply(400, {
+            ok: false,
+            code: ERR.badArchive,
+            error: String(e?.message ?? e),
+          });
         }
       },
     });
@@ -1159,13 +1320,13 @@ export function apply(ctx, config = {}) {
           const id = String(url.searchParams.get('id') ?? '').trim();
           if (!id) {
             res.writeHead(400, cors);
-            res.end(JSON.stringify({ ok: false, error: '缺少 id' }));
+            res.end(JSON.stringify({ ok: false, code: ERR.badArgument, error: '缺少 id' }));
             return;
           }
           const doc = ledger.getDoc(id);
           if (!doc) {
             res.writeHead(404, cors);
-            res.end(JSON.stringify({ ok: false, error: '找不到这篇文档' }));
+            res.end(JSON.stringify({ ok: false, code: ERR.notFound, error: '找不到这篇文档' }));
             return;
           }
           const revs = (ledger.docRevisions?.(id) ?? []).map((r) => ({
@@ -1190,7 +1351,9 @@ export function apply(ctx, config = {}) {
           );
         } catch (e) {
           res.writeHead(500, cors);
-          res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+          res.end(
+            JSON.stringify({ ok: false, code: ERR.internal, error: String(e?.message ?? e) })
+          );
         }
       },
     });
@@ -1214,7 +1377,9 @@ export function apply(ctx, config = {}) {
             'content-type': 'application/json',
             'access-control-allow-origin': '*',
           });
-          res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+          res.end(
+            JSON.stringify({ ok: false, code: ERR.internal, error: String(e?.message ?? e) })
+          );
         }
       },
     });
@@ -1262,7 +1427,9 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify({ ok: true, q, total: hits.length, hits }));
         } catch (e) {
           res.writeHead(500, cors);
-          res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+          res.end(
+            JSON.stringify({ ok: false, code: ERR.internal, error: String(e?.message ?? e) })
+          );
         }
       },
     });
@@ -1396,7 +1563,9 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify({ ok: true, ...data }));
         } catch (e) {
           res.writeHead(500, cors);
-          res.end(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
+          res.end(
+            JSON.stringify({ ok: false, code: ERR.internal, error: String(e?.message ?? e) })
+          );
         }
       },
     });
@@ -1418,16 +1587,25 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(obj));
         };
         try {
-          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          const body = await readJson(req, BODY_LIMITS.json);
           const id = String(body.id ?? '').trim();
           const on = body.isolated !== false;
-          if (!id) return reply(400, { ok: false, error: '缺少会话 id' });
+          if (!id) return reply(400, { ok: false, code: ERR.badArgument, error: '缺少会话 id' });
 
           const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
           if (!editor?.edit || !editor?.entries)
-            return reply(503, { ok: false, error: '本宿主没有 configEditor' });
+            return reply(503, {
+              ok: false,
+              code: ERR.unavailable,
+              error: '本宿主没有 configEditor',
+            });
           const entry = CONFIG_ENTRY(editor);
-          if (!entry) return reply(404, { ok: false, error: '找不到 loom-memory 这一行配置' });
+          if (!entry)
+            return reply(404, {
+              ok: false,
+              code: ERR.notFound,
+              error: '找不到 loom-memory 这一行配置',
+            });
 
           let next = [];
           await editor.edit(entry, (current) => {
@@ -1452,7 +1630,7 @@ export function apply(ctx, config = {}) {
             note: '已保存；新的召回与注入立即按新范围走',
           });
         } catch (e) {
-          return reply(500, { ok: false, error: String(e?.message ?? e) });
+          return replyError(res, cors, e);
         }
       },
     });
@@ -1480,7 +1658,7 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify(snapshotForPanel()));
         } catch (e) {
           res.writeHead(500, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: e.message }));
+          res.end(JSON.stringify({ ok: false, code: ERR.internal, error: e.message }));
         }
       },
     });
