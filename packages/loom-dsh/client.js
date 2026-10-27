@@ -1636,6 +1636,19 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
       );
     }
 
+    // 纯函数出口：只为 Node 侧的单元测试（浏览器里挂一个对象，无害）。
+    // 这五个函数就是「面板怎么把请求发出去」的全部逻辑 —— 之前 403 那类
+    // 事故全发生在这一层，而它此前只有「能加载成功」这一条测试。
+    if (typeof window !== 'undefined') {
+      /** @type {Record<string, any>} */ (window).__LOOM_PURE__ = {
+        hostOrigin,
+        loomToken,
+        api,
+        currentSessionId,
+        isolateSummary,
+      };
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
