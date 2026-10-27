@@ -102,18 +102,42 @@ npm run demo        # 端到端：写入 → 检索 → 取回 → 冲突 → �
 
 面板数据走宿主 HTTP 路由。页面可能跑在 `dsh-app://` 上，所以地址必须从 `__DSH_TRANSPORT__` 推导——**用相对路径必然失败**（这条踩过两次）。
 
-## HTTP 路由（8 条）
+## HTTP 路由（11 条）
 
 ```
-GET  /loom/state        面板快照
-GET  /loom/archive?q=   原文检索
-GET  /loom/doc?id=      文档正文 + 历史版本
-GET  /loom/export.zip   打包下载
-POST /loom/config       改配置（写 profile）
-POST /loom/forget       让一条记忆失效
-POST /loom/doc-save     新建 / 更新文档
-POST /loom/import       导入记忆包
+GET  /loom/state          面板快照（8–10 ms，增量统计）
+GET  /loom/diagnostics    只读自检：门禁、库、档案、日志、配置（排障先看这个）
+GET  /loom/archive?q=     原文检索
+GET  /loom/doc?id=        文档正文 + 历史版本
+GET  /loom/export.zip     打包下载（?t=<令牌>）
+GET  /loom/sessions       会话列表
+POST /loom/config         改配置（写 profile）
+POST /loom/forget         让一条记忆失效
+POST /loom/doc-save       新建 / 更新文档
+POST /loom/isolate        设置独立会话名单
+POST /loom/import         导入记忆包
 ```
+
+### 鉴权
+
+所有路由都过同一道门禁：`Origin` 是本宿主自己的界面（同源，或 `dsh-app://` 这类桌面壳协议）时放行；其它来源必须带 `x-loom-token`（`GET` 打包下载用 `?t=`），否则 403。令牌每个进程随机生成，随首屏注入 `window.__LOOM_TOKEN__`，不落盘、不进日志。
+
+### 错误码
+
+失败响应恒为 `{ ok: false, code, error }`，`code` 是稳定标识，可以放心用程序判断；`error` 只给人看。
+
+| code | HTTP | 含义 |
+| --- | --- | --- |
+| `E_CROSS_ORIGIN` | 403 | 跨源且没带有效令牌 |
+| `E_NOT_READY` | 503 | 插件正在重载 / 已停用 |
+| `E_BODY_TOO_LARGE` | 413 | 请求体超限（JSON 1 MB，导入包 64 MB） |
+| `E_BAD_JSON` | 400 | 请求体不是合法 JSON |
+| `E_BAD_ARGUMENT` | 400 | 参数取值越界（如 `budget: -1`） |
+| `E_UNKNOWN_SETTING` | 400 | 不认识的配置键 |
+| `E_BAD_ARCHIVE` | 400 | 导入包损坏 / 不是合法 zip |
+| `E_NOT_FOUND` | 404 | 目标不存在 |
+| `E_UNAVAILABLE` | 503 | 需要的宿主服务不可用 |
+| `E_INTERNAL` | 500 | 未预期的错误，细节见 `hook-errors.log` |
 
 ## 配置（9 项）
 
