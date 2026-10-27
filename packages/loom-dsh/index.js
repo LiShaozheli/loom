@@ -868,8 +868,14 @@ export function apply(ctx, config = {}) {
         if (!SHARED.live) return bail(503, 'loom 插件已停用或正在重载，稍后再试');
         const blocked = denied(req);
         if (blocked) {
+          // 403 是「看不清现场就没法修」的那类故障：把 origin / host / 有没有
+          // 令牌一起写进日志，下次再被拦就能直接判断是哪种跨源
           hookLog(
-            new Error(`denied(${blocked}) ${req?.method ?? '?'} ${String(req?.url ?? '')}`),
+            new Error(
+              `denied(${blocked}) ${req?.method ?? '?'} ${String(req?.url ?? '')}` +
+                ` origin=${req?.headers?.origin ?? '无'} host=${req?.headers?.host ?? '无'}` +
+                ` token=${req?.headers?.['x-loom-token'] ? '有' : '无'}`
+            ),
             'route denied'
           );
           return bail(403, '拒绝访问：跨源请求没有携带 x-loom-token');
@@ -948,6 +954,21 @@ export function apply(ctx, config = {}) {
             });
           } catch (e) {
             if (e?.invalidSetting) return reply(400, { ok: false, error: String(e.message) });
+            // 宿主重载插件时的告警（别的插件重复注册之类）会当成异常抛出来。
+            // 配置已经写进文件了，重载没走完不等于保存失败 —— 报成失败会让人
+            // 反复点保存，而真正该做的是重启。分开说清楚。
+            const msg = String(e?.message ?? e);
+            if (/did not activate|^dsh:\s*warning/i.test(msg)) {
+              hookLog(e, 'config saved but reload incomplete');
+              return reply(200, {
+                ok: true,
+                partial: true,
+                key,
+                value: pre.value,
+                note: '已保存到配置文件；宿主重载没走完，新值要等重启 DSH 后才生效',
+                detail: msg.split('\n').slice(0, 4).join(' / '),
+              });
+            }
             throw e;
           }
 

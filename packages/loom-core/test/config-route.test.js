@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { apply } from '../../loom-dsh/index.js';
 
-function boot(initial = {}) {
+function boot(initial = {}, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loom-cfg-'));
   const routes = new Map();
   const store = { cfg: initial };
@@ -25,6 +25,8 @@ function boot(initial = {}) {
     entries: () => [{ options: { id: 'loom-memory' } }],
     edit: async (_entry, fn) => {
       store.cfg = fn(store.cfg); // 抛错则这一行不执行，等于没写盘
+      // 宿主的真实行为：配置已经落盘，重载插件时才抛告警
+      if (opts.editError) throw opts.editError;
     },
   };
   const base = {
@@ -127,4 +129,30 @@ test('一次合法写入顺手清掉配置里遗留的坏值，并在 note 里�
   assert.equal(store.cfg.hotBytes, undefined, '坏值必须被剔除，回退默认');
   assert.equal(store.cfg.epochDays, 7, '合规的值原样保留');
   assert.match(r.json.note, /修正了 1 个/);
+});
+
+/**
+ * 真实故障：宿主重载插件时会抛 "dsh: warning: 2 entries did not activate"，
+ * 那一刻配置文件其实已经写好了。旧代码把它当失败回报，用户看到"保存失败"
+ * 就反复点保存 —— 而真正该做的是重启 DSH。
+ */
+test('重载没走完：算保存成功，但要说清要重启', async () => {
+  const { store, set } = boot(
+    { hotBytes: 1024 },
+    { editError: new Error('dsh: warning: 2 entries did not activate after reload') }
+  );
+  const r = await set('render', 'xml');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.partial, true);
+  assert.equal(store.cfg.render, 'xml', '值确实已经落盘');
+  assert.match(r.json.note, /重启/);
+});
+
+test('真错误照旧报失败，别把什么都当成重载告警', async () => {
+  const { set } = boot({ hotBytes: 1024 }, { editError: new Error('EACCES: 配置文件只读') });
+  const r = await set('render', 'xml');
+  assert.equal(r.status, 500);
+  assert.equal(r.json.ok, false);
+  assert.match(r.json.error, /EACCES/);
 });
