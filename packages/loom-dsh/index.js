@@ -62,9 +62,53 @@ if (typeof SHARED.seedInstalled !== 'boolean') SHARED.seedInstalled = false;
 if (typeof SHARED.token !== 'string' || SHARED.token.length < 16) {
   SHARED.token = crypto.randomBytes(16).toString('hex');
 }
+SHARED.denySeen ??= new Map();
+
+/**
+ * 同一类拒绝在时间窗内只记一行。
+ * 面板是按轮询拉 /loom/state 的，门禁一旦误伤就是每秒几条同样的错误 ——
+ * 实测把 hook-errors.log 刷到 896KB / 7282 行，真正的新错误被埋在噪音里。
+ * 抑制掉重复，但保留"还在发生"的信息（每 100 次补一行 + 窗口结束时报总数）。
+ */
+const DENY_WINDOW_MS = 60_000;
+function shouldLogDenial(key, now = Date.now()) {
+  const seen = SHARED.denySeen;
+  if (seen.size > 200) seen.clear(); // 兜底：别把内存当日志
+  const prev = seen.get(key);
+  if (prev && now - prev.at < DENY_WINDOW_MS) {
+    prev.n += 1;
+    return { log: prev.n % 100 === 0, repeat: prev.n };
+  }
+  const repeat = prev?.n ?? 0;
+  seen.set(key, { at: now, n: 0 });
+  return { log: true, repeat };
+}
 
 // 同一台机器的几种写法：判同源时互相等价（见 sameOrigin）
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0']);
+
+/**
+ * 桌面壳自己的 Origin。Electron 用一个自定义协议加载界面（实测是
+ * `dsh-app://app`），所以它相对 `http://127.0.0.1:<port>` 永远是"跨源"；
+ * 而那条路径不经过 webServer 的 HTML 注入，`__LOOM_TOKEN__` 根本不存在
+ * —— 结果是面板每个请求都 403（真踩过，日志里 origin=dsh-app://app token=无）。
+ *
+ * 放行它不扩大攻击面：Origin 头由浏览器/壳自己写，网页里的 JS 改不了，
+ * 所以 evil.com 伪造不出这个 Origin；能伪造它的本机进程本来就直接读得到
+ * `~/.dsh/loom/` 里的文件，绕过 HTTP 更省事。
+ *
+ * 注意不包含 `null`：沙箱 iframe 和 file:// 页面发的是 `Origin: null`，
+ * 那是真·第三方，必须继续要令牌。
+ */
+const SHELL_PROTOCOLS = new Set(['dsh-app:', 'dsh:']);
+const isShellOrigin = (origin) => {
+  if (!origin) return false;
+  try {
+    return SHELL_PROTOCOLS.has(new URL(origin).protocol);
+  } catch {
+    return false;
+  }
+};
 
 // ---- 打开的库：按路径去重 + 引用计数 ----
 // 宿主重载插件时新旧两个实例会短暂并存，旧实例的 prompt section 可能还活着。
@@ -819,6 +863,7 @@ export function apply(ctx, config = {}) {
      *   1. 带对令牌（面板从页面里拿；跨源页面读不到宿主 HTML，拿不到）
      *   2. 没有 Origin 头（curl、服务端调用；跨源 fetch 一定带 Origin）
      *   3. Origin 就是宿主自己（同源页面）
+     *   4. Origin 是桌面壳的自定义协议（dsh-app://app，见 isShellOrigin）
      * OPTIONS 直接放行：预检不带自定义头，真正的请求还会再过一次这里。
      */
     const denied = (req) => {
@@ -833,6 +878,9 @@ export function apply(ctx, config = {}) {
       if (token && token === SHARED.token) return null;
       const origin = req?.headers?.origin;
       if (!origin) return null;
+      // 桌面壳（dsh-app://app）：宿主自己的界面，永远是"跨源"，也永远拿不到
+      // 注入的令牌 —— 不放行就等于面板全废。理由见 isShellOrigin。
+      if (isShellOrigin(origin)) return null;
       // 同源判定。127.0.0.1 / localhost / [::1] 是同一台机器的三种写法：
       // 页面从 localhost:2277 打开、宿主自认 127.0.0.1:2277，按字符串比就
       // 判成跨源 —— 面板每个 POST 都 403（真踩过）。所以按 host+port 比，
@@ -870,15 +918,21 @@ export function apply(ctx, config = {}) {
         if (blocked) {
           // 403 是「看不清现场就没法修」的那类故障：把 origin / host / 有没有
           // 令牌一起写进日志，下次再被拦就能直接判断是哪种跨源
-          hookLog(
-            new Error(
-              `denied(${blocked}) ${req?.method ?? '?'} ${String(req?.url ?? '')}` +
-                ` origin=${req?.headers?.origin ?? '无'} host=${req?.headers?.host ?? '无'}` +
-                ` token=${req?.headers?.['x-loom-token'] ? '有' : '无'}`
-            ),
-            'route denied'
-          );
-          return bail(403, '拒绝访问：跨源请求没有携带 x-loom-token');
+          const origin = req?.headers?.origin ?? '无';
+          const key = `${blocked} ${req?.method ?? '?'} ${String(req?.url ?? '').split('?')[0]} ${origin}`;
+          const d = shouldLogDenial(key);
+          if (d.log) {
+            hookLog(
+              new Error(
+                `denied(${blocked}) ${req?.method ?? '?'} ${String(req?.url ?? '')}` +
+                  ` origin=${origin} host=${req?.headers?.host ?? '无'}` +
+                  ` token=${req?.headers?.['x-loom-token'] ? '有' : '无'}` +
+                  (d.repeat ? `（前 ${DENY_WINDOW_MS / 1000} 秒内同类已抑制 ${d.repeat} 次）` : '')
+              ),
+              'route denied'
+            );
+          }
+          return bail(403, `拒绝访问：跨源请求（origin=${origin}）没有携带 x-loom-token`);
         }
         if (typeof handler !== 'function') return bail(503, 'loom 路由还没有就绪');
         try {

@@ -196,3 +196,43 @@ test('令牌跨插件重载保持不变（否则保存一次设置就把页面�
   });
   assert.equal(r.status, 200);
 });
+
+/**
+ * 真故障（2026-10-28）：桌面壳用自定义协议加载界面，Origin 是 dsh-app://app，
+ * 相对 http://127.0.0.1:<port> 永远算跨源；而那条路径不经过 webServer 的
+ * HTML 注入，拿不到令牌。结果面板每个请求 403，日志里
+ * `origin=dsh-app://app token=无` 刷了几千行。
+ */
+test('桌面壳（dsh-app://app）不需要令牌：它就是宿主自己的界面', async () => {
+  const { routes } = boot();
+  const r = await call(routes.get('/loom/state'), { headers: { origin: 'dsh-app://app' } });
+  assert.equal(r.status, 200);
+});
+
+test('桌面壳放行写路由（保存设置不该被自家门禁挡）', async () => {
+  const { routes } = boot();
+  const r = await call(routes.get('/loom/config'), {
+    method: 'POST',
+    headers: { origin: 'dsh-app://app', 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'budget', value: 300 }),
+  });
+  assert.notEqual(r.status, 403, '不该是门禁拒绝（本用例没有 configEditor，会是 503）');
+});
+
+test('别的自定义协议不算第一方：只有 dsh-app:// 被信任', async () => {
+  const { routes } = boot();
+  const r = await call(routes.get('/loom/state'), { headers: { origin: 'foo-app://app' } });
+  assert.equal(r.status, 403);
+});
+
+test('窗口内重复拒绝只记一次（别把日志刷成滚屏）', async () => {
+  const { routes } = boot();
+  const route = routes.get('/loom/state');
+  for (let i = 0; i < 5; i++) {
+    await call(route, { headers: { origin: 'https://evil.example' } });
+  }
+  const seen = globalThis.__LOOM_SHARED__.denySeen;
+  assert.ok(seen && seen.size >= 1, '拒绝现场应当被记录');
+  const rec = [...seen.values()].find((v) => v.n >= 4);
+  assert.ok(rec, '同一条拒绝累计了次数，而不是每次都写一行');
+});
