@@ -47,6 +47,14 @@ jobs:
       - name: 单元测试
         run: npm test
 
+      # 覆盖率不是 KPI，是防「删测试补绿」：阈值略低于当前水位
+      # （行 90.6 / 分支 74.6 / 函数 89.1），专门拦大幅倒退。
+      # client.js 不在统计里 —— 它靠 ModuleLoader + new Function 加载，
+      # 不是模块，V8 拿不到它的覆盖数据；那一层由 client-*.test.js 的契约测试守。
+      - name: 覆盖率门禁
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run test:coverage
+
       - name: 工程门禁
         run: npm run verify
 

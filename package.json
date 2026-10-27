@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "test": "node --test packages/loom-core/test/*.test.js",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-include=packages/loom-core/src/**/*.js --test-coverage-include=packages/loom-dsh/index.js --test-coverage-exclude=packages/loom-dsh/vendor/** --test-coverage-lines=85 --test-coverage-branches=65 --test-coverage-functions=85 --test packages/loom-core/test/*.test.js",
     "demo": "node packages/loom-core/bin/loom.js demo",
     "verify": "node packages/loom-core/bin/loom.js verify",
     "recall": "node packages/loom-core/bin/loom.js recall",
