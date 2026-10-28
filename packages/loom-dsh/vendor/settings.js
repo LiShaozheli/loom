@@ -27,6 +27,16 @@ export const SETTING_SPECS = Object.freeze({
     max: 32768,
     why: '注入上限（字节）。它进每一轮上下文，所以上限卡在 32KB——超过这个数，长期成本比遗忘的代价还高。',
   },
+  hotRelated: {
+    kind: 'bool',
+    why: '是否按这一轮用户说的话主动想起相关旧记忆。关掉就只注入固定的那几条。',
+  },
+  hotRelatedBytes: {
+    kind: 'int',
+    min: 0,
+    max: 4096,
+    why: '「主动想起」那一块的字节上限。它每轮跟着用户的话变，所以单独限额，免得挤掉固定的规则。',
+  },
   protocol: { kind: 'bool', why: '是否附带使用说明。' },
   autoCapture: { kind: 'bool', why: '是否从对话里自动记录。' },
   autoCaptureLevel: {
@@ -201,6 +211,8 @@ export function validateChange(current, key, value) {
  * @property {number} [epochDays]
  * @property {number} [hotBytes]
  * @property {boolean} [hot]
+ * @property {boolean} [hotRelated]
+ * @property {number} [hotRelatedBytes]
  * @property {boolean} [hotAppendOnly]
  * @property {number} [hotOrder]
  * @property {boolean} [protocol]

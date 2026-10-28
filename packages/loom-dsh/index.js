@@ -17,7 +17,7 @@ import { recall } from './vendor/recall.js';
 import { render } from './vendor/render.js';
 import { settleTurn } from './vendor/settle.js';
 import { sweep } from './vendor/decay.js';
-import { buildHotMemory } from './vendor/hot.js';
+import { buildHotMemory, buildRelatedBlock } from './vendor/hot.js';
 import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
@@ -66,6 +66,9 @@ if (typeof SHARED.token !== 'string' || SHARED.token.length < 16) {
   SHARED.token = crypto.randomBytes(16).toString('hex');
 }
 SHARED.denySeen ??= new Map();
+// 每个会话最近一条用户原话。热记忆的 section 是「每轮求值」的，靠它才能做到
+// 「你刚说了什么，就想起什么」。放进程级：插件重载不该把上下文一起丢掉。
+SHARED.lastUser ??= new Map();
 
 /**
  * 同一类拒绝在时间窗内只记一行。
@@ -343,6 +346,14 @@ export const Config = Schema
         .min(1)
         .max(999)
         .default(95),
+      hotRelated: Schema.boolean()
+        .description('按这一轮的话主动想起相关旧记忆（纯词面匹配，不调模型）')
+        .default(true),
+      hotRelatedBytes: Schema.number()
+        .description('「主动想起」那一块的字节上限；它每轮变化，所以和固定热记忆分开算')
+        .min(0)
+        .max(4096)
+        .default(600),
       protocol: Schema.boolean()
         .description('是否注入「什么时候该写、该查」的使用协议')
         .default(true),
@@ -388,6 +399,9 @@ export function apply(ctx, config = {}) {
   const budget = Number(config.budget ?? 300);
   const policy = config.render ?? 'legend';
   const hotBytes = Number(config.hotBytes ?? DEFAULT_HOT_BYTES);
+  // 「主动想起」那一块自己的字节上限。它每轮跟着用户的话变，
+  // 所以和固定的热记忆分开算，免得动态内容把静态的规则挤出去。
+  const hotRelatedBytes = Number(config.hotRelatedBytes ?? 600);
   const hotAppendOnly = config.hotAppendOnly !== false;
   const hotOrder = Number(config.hotOrder ?? 95);
   const autoCaptureLevel = config.autoCaptureLevel === 'strict' ? 'strict' : 'normal';
@@ -457,12 +471,68 @@ export function apply(ctx, config = {}) {
   const epochDays = Number(config.epochDays ?? 7);
   let epoch = chronicle.currentEpoch({ everyDays: epochDays });
 
-  /** 热记忆；传 sid 且该会话被划成独立时只看本会话 + 全局 */
-  const hotFor = (sid) =>
-    buildHotMemory(ledger.active(undefined, scopeFilter(sid)), {
+  /** 这一轮用户说的话（用于「主动想起」）。取不到就返回空串。 */
+  const lastUserFor = (sid) => {
+    const m = SHARED.lastUser;
+    if (!m) return '';
+    const got = m.get(sid ?? null);
+    if (got != null) return String(got);
+    return String(m.get(null) ?? '');
+  };
+
+  // 「主动想起」：拿这一轮用户刚说的话去重排已有断言，命中的贴几条在热记忆后面。
+  // 纯词面打分，不调模型。没命中就什么都不加——空字符串意味着这一轮前缀一字未变。
+  const relatedFor = (sid, claims, baseText) => {
+    if (config.hotRelated === false) return null;
+    const query = lastUserFor(sid);
+    if (!query) return null;
+    try {
+      const got = recall({
+        query,
+        claims,
+        budget: 160,
+        minScore: 0.12,
+        ctx: { turn: 1, explicit: false },
+      });
+      if (!got || !got.items || !got.items.length) return null;
+      // 已经在热记忆里的不再重复：同一句话出现两次只会挤掉别的
+      const seen = new Set(
+        String(baseText ?? '')
+          .split(String.fromCharCode(10))
+          .filter((l) => l.startsWith('- '))
+          .map((l) => l.slice(2).trim())
+      );
+      const fresh = got.items.filter((it) => {
+        const one = /** @type {any} */ (it);
+        const aiw = String(one?.text ?? one?.claim?.aiw ?? one?.aiw ?? '').trim();
+        return aiw && !seen.has(aiw);
+      });
+      if (!fresh.length) return null;
+      const block = buildRelatedBlock(fresh, { maxBytes: hotRelatedBytes, maxItems: 3 });
+      return block.count ? block : null;
+    } catch (err) {
+      hookLog(err, 'related memory failed');
+      return null;
+    }
+  };
+
+  const hotFor = (sid) => {
+    const claims = ledger.active(undefined, scopeFilter(sid));
+    const base = buildHotMemory(claims, {
       maxBytes: hotBytes,
       appendOnly: hotAppendOnly,
     });
+    const rel = relatedFor(sid, claims, base.text);
+    if (!rel) return base;
+    return {
+      ...base,
+      text: `${base.text}
+
+${rel.text}`,
+      bytes: base.bytes + rel.bytes,
+      related: rel.count,
+    };
+  };
   const hotNow = () => hotFor(null);
 
   // 把自己登记成「当前实例」：上一代实例遗留的 prompt section 和路由，取到的都是这一份。
@@ -644,6 +714,18 @@ export function apply(ctx, config = {}) {
 
           // 自动捕获也挂在这里：pre-step 那条路在真实宿主里没触发过，
           // 而 session/event 是确定会来的（归档一直是好的）。
+          if (role === 'user') {
+            // 剥掉宿主注入的运行时上下文，只留人说的话：这段要拿去和旧记忆做词面匹配，
+            // 混进时间戳和快照会让匹配全跑偏。
+            const human = stripRuntimeNoise(body);
+            try {
+              SHARED.lastUser.set(session?.id ?? null, human.slice(0, 2000));
+              SHARED.lastUser.set(null, human.slice(0, 2000));
+            } catch {
+              /* 登记失败只影响「主动想起」，不影响归档 */
+            }
+          }
+
           if (role === 'user' && config.autoCapture !== false) {
             try {
               // 先剥掉宿主塞进来的运行时上下文，否则只会看到"一坨多行长文"

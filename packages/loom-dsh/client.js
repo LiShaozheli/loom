@@ -1361,6 +1361,18 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
                 presets: [1024, 2048, 4096],
               }),
               h(Toggle, {
+                k: 'hotRelated',
+                label: '按当前话题想起来',
+                hint: '你刚说的话里提到旧事，就把相关的几条一起带上。',
+              }),
+              h(Amount, {
+                k: 'hotRelatedBytes',
+                label: '想起来的上限',
+                unit: '字节',
+                hint: '这一块每轮都跟着你的话变，单独限额，免得挤掉固定的规则。',
+                presets: [400, 600, 1200],
+              }),
+              h(Toggle, {
                 k: 'protocol',
                 label: '带上使用说明',
                 hint: '告诉模型什么时候该写、什么时候该查。',

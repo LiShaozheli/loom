@@ -74,3 +74,42 @@ export function buildHotMemory(claims, opts = {}) {
 
 /** 判断注入物是否为空（空就不必注册 section，省一点组装开销） */
 export const isEmptyHot = (hot) => !hot || !hot.text;
+
+/**
+ * 「这一轮可能用得上的旧记忆」。
+ *
+ * 热记忆解决的是「一直在场的那几条」，但它按 kind 固定挑选，和用户此刻在说什么
+ * 无关。于是每轮都要靠模型自觉调 memory_recall——它不自觉，记忆就等于不存在。
+ * 这里补上另一半：拿**这一轮用户刚说的话**去重排已有断言，命中的挑几条贴在热记忆
+ * 后面。纯词面打分，不调模型，不花钱。
+ *
+ * 三条约束（都是成本）：
+ *   - 进每一轮上下文，所以条数与字节都硬限
+ *   - 已经在热记忆里的不再重复（去重按 AI文 原文）
+ *   - 没有命中就返回空串：空串意味着这一轮前缀一个字都不变，缓存不受影响
+ *
+ * @param {{claim?: {aiw?: string}, aiw?: string}[]} items recall 返回的条目（已按分排序）
+ * @param {{maxBytes?: number, maxItems?: number}} [opts]
+ * @returns {{text: string, bytes: number, count: number}}
+ */
+export function buildRelatedBlock(items, opts = {}) {
+  const { maxBytes = 600, maxItems = 3 } = opts;
+  const lines = [];
+  let used = 0;
+  for (const it of Array.isArray(items) ? items : []) {
+    if (lines.length >= maxItems) break;
+    // 三种形状都认：recall 返回的是 {claimId,text,score}，账本里的是 {aiw}，
+    // 调用方也可能直接给 {claim:{aiw}}。少认一种就是"静默什么都不注入"。
+    const one = /** @type {any} */ (it);
+    const aiw = String(one?.text ?? one?.claim?.aiw ?? one?.aiw ?? '').trim();
+    if (!aiw) continue;
+    const line = `- ${aiw}`;
+    const cost = bytesOf(line) + 1;
+    if (used + cost > maxBytes) continue;
+    lines.push(line);
+    used += cost;
+  }
+  if (!lines.length) return { text: '', bytes: 0, count: 0 };
+  const text = `## 这一轮可能用得上的旧记忆（按你刚才说的话自动想起）\n${lines.join('\n')}`;
+  return { text, bytes: bytesOf(text), count: lines.length };
+}
