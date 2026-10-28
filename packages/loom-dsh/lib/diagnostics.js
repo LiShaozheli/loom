@@ -101,6 +101,14 @@ export function buildDiagnostics({ dbPath, epoch, chronicle, ledger, config, gat
     }
   })();
 
+  // 三档口径分开报：用户看板最容易混的就是这几个数字。
+  // 断言池 = SQLite 里能注入上下文的短断言；
+  // 状态行 = 同一张表里的 kind=state，只是那个「最近状态」，不该算进断言数；
+  // 原文 = 编年层当前分片的条数，是原话，不是断言。
+  // 外来面板（别的插件）里的「存疑/rej_」不是这里产出的，别和我们混着看。
+  const stateLines = Number(/** @type {any} */ (counts.byKind)?.state ?? 0);
+  const currentEpochRecords = epochs.find((e) => e.id === epoch)?.records ?? 0;
+
   return {
     ok: true,
     at: new Date().toISOString(),
@@ -122,6 +130,11 @@ export function buildDiagnostics({ dbPath, epoch, chronicle, ledger, config, gat
       })(),
       total: counts.total,
       byKind: counts.byKind,
+      // 明确口径，免得看到两个「条数」就以为系统自相矛盾
+      claimsActive: Math.max(0, Number(counts.total) - stateLines),
+      stateLines,
+      archiveRecords: currentEpochRecords,
+      note: 'claimsActive=可注入上下文的断言；stateLines=最近状态那一行；archiveRecords=当前分片原话条数',
     },
     chronicle: {
       dir: chronicle.dir,

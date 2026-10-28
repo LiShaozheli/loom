@@ -136,3 +136,27 @@ test('不泄露秘密：只报告令牌在不在', () => {
   assert.match(dump, /"tokenSet":true/);
   assert.doesNotMatch(dump, /"token":/, '键名和值都不该出现');
 });
+
+test('口径分开报：断言 / 状态行 / 原话条数各一个数', () => {
+  const got = buildDiagnostics({
+    dbPath: path.join(os.tmpdir(), 'loom-nope', 'loom.db'),
+    epoch: 'ep-1',
+    chronicle: {
+      dir: os.tmpdir(),
+      epochs: () => [{ id: 'ep-1', destroyed: false }],
+      verifyFast: () => ({ ok: true }),
+      stats: () => ({ records: 77 }),
+    },
+    ledger: {
+      stats: () => ({ total: 12, byKind: { fact: 9, rule: 2, state: 1 } }),
+      schemaVersion: () => 3,
+    },
+    config: {},
+    gate: { tokenSet: true, ownOrigin: null, shellOrigins: [], deniedDistinct: 0 },
+  });
+  assert.equal(got.db.byKind.state, 1);
+  assert.equal(got.db.stateLines, 1);
+  assert.equal(got.db.claimsActive, 11, '状态行不该算进断言数');
+  assert.equal(got.db.archiveRecords, 77);
+  assert.match(String(got.db.note), /claimsActive/);
+});
