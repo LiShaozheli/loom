@@ -30,6 +30,7 @@ import { SETTING_SPECS, normalizeSetting, validateChange } from './vendor/settin
 import { appendRotating } from './vendor/logfile.js';
 // 自检负载的构造独立成文件：一百多行埋在路由闭包里既不好测，也不好读。
 import { buildDiagnostics } from './lib/diagnostics.js';
+import { buildPanelState, createRecentCache, recentMessages } from './lib/state.js';
 
 const text = (s) => [{ type: 'text', text: String(s) }];
 
@@ -823,97 +824,15 @@ export function apply(ctx, config = {}) {
   //   · 链状态     → 只算上次验过之后的增量（chronicle.verifyFast）
 
   // 「最近消息」缓存：键是文件大小 —— 没新写入就直接复用，不必再读尾部
-  let recentCache = { epoch: null, size: -1, items: [] };
+  const recentCache = createRecentCache();
 
-  const recentMessages = (want = 30) => {
-    try {
-      const head = chronicle.head(epoch); // O(1)
-      if (recentCache.epoch === epoch && recentCache.size === head.size) return recentCache.items;
-
-      // msg 事件和 doc/claim/forget 事件混在同一条链里，所以多取一些尾部再筛
-      const pick = (recs) =>
-        recs.filter((ev) => ev?.event?.kind === 'msg' && ev.event.role !== 'tool');
-      let recs = chronicle.tail(epoch, Math.max(want * 4, 120));
-      let msgs = pick(recs);
-      // 尾部大多是事件、凑不够 30 条消息：放大窗口再取一次（读的都是尾部字节，仍很便宜）
-      if (msgs.length < want && head.seq > recs.length) {
-        recs = chronicle.tail(epoch, Math.min(head.seq, recs.length * 8));
-        msgs = pick(recs);
-      }
-      const items = msgs
-        .slice(-want)
-        .map((ev) => ({
-          role: ev.event.role,
-          text: String(ev.event.text ?? '').slice(0, 240),
-          at: ev.event.at,
-        }))
-        .reverse();
-      recentCache = { epoch, size: head.size, items };
-      return items;
-    } catch {
-      return [];
-    }
-  };
-
-  const snapshotForPanel = () => {
-    const counts = (() => {
-      try {
-        return ledger.stats();
-      } catch {
-        return { total: 0, byKind: {} };
-      }
-    })();
-
-    const rows = chronicle.epochs().map((e) => {
-      if (e.destroyed) return { ok: true, events: 0 };
-      try {
-        return { ok: chronicle.verifyFast(e.id).ok, events: chronicle.stats(e.id).records };
-      } catch {
-        return { ok: false, events: 0 };
-      }
-    });
-
-    const hot = hotNow();
-    // archived = 当前 epoch 里归档的原文条数：读锚点计数，不为了一个数字解密整个档案
-    const archived = (() => {
-      try {
-        return chronicle.stats(epoch).kinds?.msg ?? 0;
-      } catch {
-        return 0;
-      }
-    })();
-
-    return {
-      total: counts.total,
-      archived,
-      byKind: counts.byKind,
+  const snapshotForPanel = () =>
+    buildPanelState({
+      ledger,
+      chronicle,
       epoch,
-      hot: {
-        bytes: hot.bytes,
-        rule: hot.counts.rule,
-        pref: hot.counts.pref,
-        fact: hot.counts.fact,
-      },
-      verify: { ok: rows.every((r) => r.ok), events: rows.reduce((n, r) => n + r.events, 0) },
-      items: (() => {
-        try {
-          return ledger
-            .recent(50)
-            .map((c) => ({ id: String(c.id).slice(0, 8), kind: c.kind, aiw: c.aiw }));
-        } catch {
-          return [];
-        }
-      })(),
-      docs: (() => {
-        try {
-          return ledger
-            .docs(30)
-            .map((d) => ({ id: d.id, title: d.title, tags: d.tags, updatedAt: d.updated_at }));
-        } catch {
-          return [];
-        }
-      })(),
-      recent: recentMessages(30),
+      hot: hotNow(),
+      recent: recentMessages({ chronicle, epoch, cache: recentCache, want: 30 }),
       config: {
         budget,
         hot: config.hot !== false,
@@ -931,8 +850,7 @@ export function apply(ctx, config = {}) {
         dbPath: String(config.dbPath ?? ''),
         dbPathEffective: dbPath,
       },
-    };
-  };
+    });
 
   // 面板快照挂到「当前实例」上：首屏种子和路由都经由它取，重载后自动指向新实例
   myLive.snapshot = snapshotForPanel;
