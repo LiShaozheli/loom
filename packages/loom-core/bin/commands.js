@@ -289,7 +289,7 @@ export function epochsCmd() {
   }
 }
 
-/** 销毁一个时间片（crypto-shredding：密钥销毁，正文不可再读，墓碑留在链上） */
+/** 销毁一个时间片（删文件：正文真的没了，墓碑留在 meta 里，链继续可验） */
 export function shredCmd(epochId, reason = '用户要求') {
   const chron = new Chronicle(path.join(path.dirname(liveDbPath()), 'chronicle'));
   if (!chron.meta.epochs[epochId]) {
@@ -297,8 +297,12 @@ export function shredCmd(epochId, reason = '用户要求') {
     process.exit(2);
   }
   chron.destroyEpoch(epochId, reason);
-  const v = chron.verify(epochId);
-  console.log(`已销毁 ${epochId}：内容不可读，墓碑已留，链仍可验（${v.ok ? '是' : '否'}）`);
+  const rest = chron.verify(epochId);
+  const others = chron.epochs().filter((e) => e.id !== epochId && !e.destroyed);
+  const stillOk = others.every((e) => chron.verify(e.id).ok);
+  console.log(
+    `已删除 ${epochId} 的正文，墓碑已留；其余 ${others.length} 个时间片链仍可验（${stillOk && rest.ok ? '是' : '否'}）`
+  );
 }
 
 /** 导出 ZIP 记忆包（含文档版本与关系边） */

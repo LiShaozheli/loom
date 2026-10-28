@@ -64,7 +64,7 @@ test('销毁一片不影响另一片', () => {
   c.append(b, { text: 'B 的事' });
 
   c.destroyEpoch(a, '删掉第一段');
-  assert.throws(() => c.read(a), /不存在或已销毁/);
+  assert.throws(() => c.read(a), /已销毁/);
   assert.equal(c.read(b)[0].event.text, 'B 的事');
   assert.equal(c.verify(b).ok, true);
   fs.rmSync(dir, { recursive: true, force: true });

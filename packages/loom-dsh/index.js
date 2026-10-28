@@ -2028,8 +2028,9 @@ export function apply(ctx, config = {}) {
       const rows = epochs.map((e) => {
         if (e.destroyed) return { id: e.id, destroyed: true, events: 0, ok: true };
         const v = chronicle.verify(e.id);
-        // 读不出来（密钥没了 / 文件被改）不能只把条数写成 -1 还报 ok：
-        // 「链自洽」和「解不开」是两件事，后者必须让 ok 变 false 并带上原因。
+        // 读不出来（文件被改 / 格式不对）不能只把条数写成 -1 还报 ok：
+        // 「链自洽」和「读得出来」是两件事，后者不成立时 ok 要变 false 并带上原因。
+        // 反过来，链校验失败本身也是原因（v.reason），别把它丢成一个没有说明的 false。
         let events = 0;
         /** @type {string|null} */
         let error = null;
@@ -2040,6 +2041,7 @@ export function apply(ctx, config = {}) {
           error = String(/** @type {any} */ (readErr)?.message ?? readErr);
           SHARED.log?.(readErr, `chronicle.read(${e.id}) in memory_verify`);
         }
+        if (error === null && !v.ok) error = v.reason ?? '链校验未通过';
         const row = { id: e.id, destroyed: false, events, ok: v.ok && error === null };
         return error === null ? row : { ...row, error };
       });
@@ -2060,7 +2062,7 @@ export function apply(ctx, config = {}) {
     name: 'memory_forget',
     description:
       '让一条记忆失效（不物理删除）：标 validTo、指向一条墓碑，并在 L0 记一笔。' +
-      '整段销毁要用 CLI 的 epoch 删除（crypto-shredding），这里只处理单条。',
+      '整段销毁要用 CLI 的 epoch 删除（直接删正文文件），这里只处理单条。',
     parameters: {
       type: 'object',
       properties: {

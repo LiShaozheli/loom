@@ -1,22 +1,28 @@
 /**
- * L0 编年层：append-only + 哈希链 + epoch 加密（crypto-shredding）。
+ * L0 编年层：append-only + 哈希链 + 时间分片（epoch），**全部明文**。
+ *
+ * 明文是决定，不是疏忽：加密在这一层买不到保密（密钥只能和密文放在一起，
+ * 能读这个目录的人就能读内容），却要付 +71% 磁盘、read 里 60% 的解密开销、
+ * 外加「主密钥丢了整段永久变砖」这种故障。**不要再给这一层加任何加密。**
  *
  * 两件事同时成立：
  *   1. 记忆没被改写 —— 每条记录带前一条的 hash，链断裂可验
- *   2. 记忆能被删除 —— 每段时间一个随机密钥，删密钥即删内容，墓碑留在链上
+ *   2. 记忆能被删除 —— 删一个 epoch = 删那个 jsonl 文件，墓碑留在 meta 里
  *
- * 密钥用主密钥包裹后落盘；销毁 epoch = 删掉被包裹的那把钥匙。
+ * 记录格式（一行一条，人能直接读）：
+ *   {"seq":0,"at":1792992054637,"event":{...},"prevHash":"GENESIS","hash":"..."}
+ *   hash = sha256(JSON.stringify(去掉 hash 字段的那条记录))，即字段顺序敏感。
  *
  * ── 工程约束（都是踩过的坑，改之前先读）──────────────────────────
  * · **追加是 O(1)**：不读整个日志，只在内存里记 {size, seq, headHash}；
  *   换个进程/被外部改过时用「读文件尾部一个 chunk」自愈，绝不整文件 scan。
  *   旧实现每条都 readFileSync 整个 jsonl，6.4MB 的档案写一条付 6.4ms。
- * · **meta.json 原子写**：tmp + rename。它装的是所有 epoch 的包裹密钥，
- *   写到一半崩 = 整个档案永久不可读，这个不能省。
+ * · **meta.json 原子写**：tmp + rename。它装的是所有 epoch 的 head 锚点与墓碑，
+ *   写坏 = 面板规模、截断检测、验链结论一起失真，这个不能省。
  * · **写锁**：<id>.lock，跨进程互斥。CLI 和插件会同时开同一个目录，
  *   没有锁就会出现两条 seq 相同的记录，链直接分叉。
  * · **销毁不可复活**：#save 是「读磁盘 → 合并 → 写」，墓碑取并集。
- *   拿内存里的旧副本整份覆盖，会把已销毁 epoch 的密钥写回去 —— 删了等于没删。
+ *   拿内存里的旧副本整份覆盖，会把已删除的 epoch 写回 meta —— 删了等于没删。
  * · **截断可检测**：每条记录追加后把 head 锚进 meta；verify 发现文件比锚点短就报错。
  */
 
@@ -24,33 +30,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const ALGO = 'aes-256-gcm';
-const META_VERSION = 2;
+const META_VERSION = 3;
 const LOCK_STALE_MS = 10_000;
 const LOCK_TIMEOUT_MS = 3_000;
 const TAIL_CHUNK = 64 * 1024;
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-
-function seal(key, plaintext) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv(ALGO, key, iv);
-  const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
-}
-
-function open(key, payload) {
-  const buf = Buffer.from(payload, 'base64');
-  const iv = buf.subarray(0, 12);
-  const tag = buf.subarray(12, 28);
-  const enc = buf.subarray(28);
-  const decipher = crypto.createDecipheriv(ALGO, key, iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
-}
-
-const wrap = (master, key) => seal(master, key.toString('base64'));
-const unwrap = (master, payload) => Buffer.from(open(master, payload), 'base64');
 
 /** 同步小睡：锁等待用，不能 await（这层全是同步 API） */
 const sleepSync = (ms) => {
@@ -71,13 +56,12 @@ const pickHead = (diskHead, memHead) => {
 export class Chronicle {
   /**
    * @param {string} dir
-   * @param {{masterKey?: Buffer, durable?: boolean, lockTimeoutMs?: number}} [opts]
+   * @param {{durable?: boolean, lockTimeoutMs?: number}} [opts]
    *   durable=false 时不做 fsync（只给测试用；生产必须为 true）
    */
   constructor(dir, opts = {}) {
     this.dir = dir;
     fs.mkdirSync(path.join(dir, 'epochs'), { recursive: true });
-    this.master = opts.masterKey ?? this.#loadMaster();
     this.metaPath = path.join(dir, 'meta.json');
     this.durable = opts.durable !== false;
     this.lockTimeoutMs = opts.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
@@ -86,6 +70,7 @@ export class Chronicle {
     this.meta = this.#readMeta();
     this.metaStat = this.#statMeta();
     this.#migrate();
+    this.#assertPlaintext();
   }
 
   #statMeta() {
@@ -103,7 +88,7 @@ export class Chronicle {
     try {
       raw = JSON.parse(fs.readFileSync(this.metaPath, 'utf8'));
     } catch (e) {
-      // 不静默兜底：meta 里是全部 epoch 的密钥，读不出来就得让人知道
+      // 不静默兜底：meta 里是全部 epoch 的 head 锚点与墓碑，读不出来得让人知道
       throw new Error(`meta.json 损坏（${path.join(this.dir, 'meta.json')}）：${e.message}`);
     }
     raw.epochs ??= {};
@@ -146,7 +131,7 @@ export class Chronicle {
    * 读磁盘 → 合并 → 写回。
    *
    * 关键在「合并」而不是覆盖：内存副本可能是陈旧的（另一个进程刚销毁了 epoch），
-   * 整份写回去会让包裹密钥复活，被销毁的数据重新可读。
+   * 整份写回去会把那条 epoch 记录复活，被删掉的分片重新出现在面板上。
    *
    * anchorOnly=true 是「每条追加都锚一次 head」用的：不 fsync。
    * 锚点允许落后一两条 —— 它防的是断链式删除（删掉末尾一大段），
@@ -180,8 +165,6 @@ export class Chronicle {
       epochs[id] = {
         ...b,
         ...a,
-        // 密钥以磁盘为准：日志里的记录就是用那把钥匙加的密
-        wrapped: a.wrapped ?? b.wrapped,
         createdAt: a.createdAt ?? b.createdAt,
         head: pickHead(a.head, b.head),
       };
@@ -239,12 +222,44 @@ export class Chronicle {
     }
   }
 
-  #loadMaster() {
-    const p = path.join(this.dir, 'master.key');
-    if (fs.existsSync(p)) return Buffer.from(fs.readFileSync(p, 'utf8'), 'base64');
-    const key = crypto.randomBytes(32);
-    fs.writeFileSync(p, key.toString('base64'), { mode: 0o600 });
-    return key;
+  /**
+   * 拒绝加载旧版加密档案。
+   *
+   * 这一层已经没有解密能力了（加密功能被整体移除），所以拿到密文必须当场说清楚，
+   * 而不是让上层在 read() 时拿到一堆 payload 字段、表现成「面板空白」。
+   * 转换工具是一次性的，留在 tools/decrypt-legacy.mjs。
+   */
+  #assertPlaintext() {
+    for (const id of Object.keys(this.meta.epochs)) {
+      const logPath = this.#logPath(id);
+      let head = '';
+      try {
+        const fd = fs.openSync(logPath, 'r');
+        try {
+          const buf = Buffer.alloc(4096);
+          const n = fs.readSync(fd, buf, 0, buf.length, 0);
+          head = buf.subarray(0, n).toString('utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        continue; // 文件还没建：正常
+      }
+      const first = head.split('\n').find((l) => l.trim());
+      if (!first) continue;
+      let rec;
+      try {
+        rec = JSON.parse(first);
+      } catch {
+        throw new Error(`${logPath} 不是 LOOM 的档案格式（首行不是 JSON）`);
+      }
+      if (rec && typeof rec.payload === 'string' && !('event' in rec)) {
+        throw new Error(
+          `档案 ${id} 是旧版加密格式（${logPath}）。这一版已移除全部加密，` +
+            `请先运行一次转换：node tools/decrypt-legacy.mjs "${this.dir}"`
+        );
+      }
+    }
   }
 
   /** 开一个新的时间片；返回 epochId */
@@ -252,11 +267,9 @@ export class Chronicle {
     this.#refreshMeta();
     // 已销毁的 id 不允许重建：否则「删了」可以被一次写操作撤销
     if (this.isDestroyed(id)) throw new Error(`epoch ${id} 已被销毁，不能重建`);
-    // 幂等：另一个进程刚建了同一个 id，就沿用它那把钥匙，别覆盖
+    // 幂等：另一个进程刚建了同一个 id 就直接沿用
     if (this.meta.epochs[id]) return id;
-    const key = crypto.randomBytes(32);
     this.meta.epochs[id] = {
-      wrapped: wrap(this.master, key),
       createdAt: now,
       head: { seq: 0, hash: 'GENESIS', size: 0 },
     };
@@ -311,10 +324,15 @@ export class Chronicle {
     return path.join(this.dir, 'epochs', `${epochId}.jsonl`);
   }
 
-  #keyOf(epochId) {
-    const rec = this.meta.epochs[epochId];
-    if (!rec) throw new Error(`epoch ${epochId} 不存在或已销毁`);
-    return unwrap(this.master, rec.wrapped);
+  /** 该 epoch 还在不在；已销毁/不存在就抛（append、read、tail 共用） */
+  #assertAlive(epochId) {
+    if (!this.meta.epochs[epochId]) {
+      throw new Error(
+        this.isDestroyed(epochId)
+          ? `epoch ${epochId} 已销毁，内容不再保留`
+          : `epoch ${epochId} 不存在或已销毁`
+      );
+    }
   }
 
   /** 跨进程写锁；陈旧锁（持有者崩了）超时后可夺取 */
@@ -406,7 +424,7 @@ export class Chronicle {
   /** 追加一条事件；返回 {hash, prevHash, seq} */
   append(epochId, event) {
     this.#refreshMeta();
-    const key = this.#keyOf(epochId); // 已销毁会在这里抛
+    this.#assertAlive(epochId); // 已销毁会在这里抛
     const logPath = this.#logPath(epochId);
     const lock = this.#lock(epochId);
     let out;
@@ -418,7 +436,7 @@ export class Chronicle {
       const record = {
         seq: head.seq,
         at: Date.now(),
-        payload: seal(key, JSON.stringify(event)),
+        event,
         prevHash: head.hash,
       };
       record.hash = sha256(JSON.stringify(record));
@@ -445,17 +463,17 @@ export class Chronicle {
     return out;
   }
 
-  /** 读回并解密；已销毁的 epoch 直接抛错 */
+  /** 读回整段；已销毁的 epoch 直接抛错 */
   read(epochId) {
     this.#refreshMeta();
-    const key = this.#keyOf(epochId); // 已销毁会在这里抛
+    this.#assertAlive(epochId); // 已销毁会在这里抛
     const logPath = this.#logPath(epochId);
     if (!fs.existsSync(logPath)) return [];
     const text = fs.readFileSync(logPath, 'utf8');
     const lines = text.split('\n').filter(Boolean);
     const out = lines.map((line) => {
       const rec = JSON.parse(line);
-      return { seq: rec.seq, at: rec.at, event: JSON.parse(open(key, rec.payload)) };
+      return { seq: rec.seq, at: rec.at, event: rec.event };
     });
     const lastRec = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
     let size = 0;
@@ -490,12 +508,12 @@ export class Chronicle {
   }
 
   /**
-   * 只解密最后 n 条记录。
-   * 「最近聊了什么」不需要把 6.7MB 全解一遍；从文件尾部倒着读够 n 条就行。
+   * 只取最后 n 条记录。
+   * 「最近聊了什么」不需要把 13MB 全读一遍；从文件尾部倒着读够 n 条就行。
    */
   tail(epochId, n = 50) {
     this.#refreshMeta();
-    const key = this.#keyOf(epochId);
+    this.#assertAlive(epochId);
     const logPath = this.#logPath(epochId);
     if (!fs.existsSync(logPath)) return [];
     const size = fs.statSync(logPath).size;
@@ -518,7 +536,7 @@ export class Chronicle {
       if (usable.length >= want || start === 0) {
         return usable.slice(-want).map((line) => {
           const rec = JSON.parse(line);
-          return { seq: rec.seq, at: rec.at, event: JSON.parse(open(key, rec.payload)) };
+          return { seq: rec.seq, at: rec.at, event: rec.event };
         });
       }
       chunk *= 4;
@@ -537,7 +555,7 @@ export class Chronicle {
         const healed = this.heads.get(epochId);
         if (healed) return { records: healed.seq, bytes: healed.size, kinds: healed.kinds ?? {} };
       } catch {
-        // 读不出来（密钥丢了/文件坏了）就只报条数
+        // 读不出来（文件坏了/格式不对）就只报条数
       }
     }
     return { records: head.seq, bytes: head.size, kinds: head.kinds ?? {} };
@@ -555,6 +573,8 @@ export class Chronicle {
    */
   verifyFast(epochId) {
     this.#refreshMeta();
+    // 已删除的分片没有链可验：如实报 destroyed，而不是伪装成「0 条、一切正常」
+    if (this.isDestroyed(epochId)) return { ok: true, count: 0, destroyed: true };
     const rec = this.meta.epochs[epochId];
     const anchored = rec?.head;
     const logPath = this.#logPath(epochId);
@@ -626,6 +646,8 @@ export class Chronicle {
   /** 验链：逐条重算 hash、确认 prevHash 指向前一条，并与 head 锚点比对（防截断） */
   verify(epochId) {
     this.#refreshMeta();
+    // 已删除的分片：文件都不在了，没有链可验。说清楚，别让人误读成「验过了、没问题」
+    if (this.isDestroyed(epochId)) return { ok: true, count: 0, destroyed: true };
     const logPath = this.#logPath(epochId);
     const anchored = this.meta.epochs[epochId]?.head;
     if (!fs.existsSync(logPath)) {
@@ -669,18 +691,48 @@ export class Chronicle {
     return { ok: true, count: lines.length };
   }
 
-  /** 销毁一个 epoch：删密钥 + 留墓碑；之后 read 会抛错，但链仍可验 */
+  /**
+   * 销毁一个 epoch：删掉日志文件本体 + 留墓碑。
+   *
+   * 明文之后「删除」就是字面意义的删除（以前是删密钥、留下永远读不出的密文）。
+   * 墓碑还要留：一是让 `epochs()` 能把这段历史报成「已删除」而不是凭空消失，
+   * 二是阻止同一个 id 被重新建出来——否则删了可以被一次写操作撤销。
+   */
   destroyEpoch(epochId, reason) {
     this.#refreshMeta();
     const rec = this.meta.epochs[epochId];
     if (!rec) throw new Error(`epoch ${epochId} 不存在`);
+    const logPath = this.#logPath(epochId);
+    let bytes = 0;
+    try {
+      bytes = fs.statSync(logPath).size;
+    } catch {
+      bytes = 0;
+    }
+    try {
+      fs.unlinkSync(logPath);
+    } catch {
+      /* 文件早点被删掉了也算达成目标 */
+    }
+    // 残留的锁文件不该挡住后续同 id 的写入
+    try {
+      fs.unlinkSync(path.join(this.dir, 'epochs', `${epochId}.lock`));
+    } catch {
+      /* 没有锁更好 */
+    }
     delete this.meta.epochs[epochId];
     if (!this.meta.tombstones.some((t) => t.epochId === epochId)) {
-      this.meta.tombstones.push({ epochId, reason, at: Date.now() });
+      this.meta.tombstones.push({
+        epochId,
+        reason,
+        at: Date.now(),
+        records: rec.head?.seq ?? 0,
+        bytes,
+      });
     }
     this.heads.delete(epochId);
     this.#save(); // 合并写：别把别的进程刚建的 epoch 覆盖掉，也别让自己复活
-    return { destroyed: true, epochId };
+    return { destroyed: true, epochId, bytes };
   }
 
   /** 该 epoch 是否已被销毁 */

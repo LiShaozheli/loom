@@ -101,7 +101,7 @@ test('chronicle：哈希链可验、篡改可见、删 epoch 即删内容', () =
   const log = path.join(dir, 'epochs', `${ep}.jsonl`);
   const lines = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
   const rec = JSON.parse(lines[0]);
-  rec.payload = rec.payload.slice(0, -2) + 'AA';
+  rec.event.text = rec.event.text + '（被改过）';
   lines[0] = JSON.stringify(rec);
   fs.writeFileSync(log, lines.join('\n') + '\n', 'utf8');
   assert.equal(chr.verify(ep).ok, false);
@@ -109,7 +109,7 @@ test('chronicle：哈希链可验、篡改可见、删 epoch 即删内容', () =
   // 删除 epoch → 内容不可读，但墓碑还在
   chr.destroyEpoch(ep, '用户要求删除');
   assert.equal(chr.isDestroyed(ep), true);
-  assert.throws(() => chr.read(ep), /不存在或已销毁/);
+  assert.throws(() => chr.read(ep), /已销毁/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

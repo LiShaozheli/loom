@@ -15,7 +15,7 @@ LOOM 分成三层，各管一件事：
 
 | 层 | 存什么 | 特点 |
 | --- | --- | --- |
-| **L0 原文** | 每一条消息（含寒暄、口癖、粘贴） | 追加式、SHA-256 哈希链、按 epoch 加密、可整体销毁 |
+| **L0 原文** | 每一条消息（含寒暄、口癖、粘贴） | 追加式、明文 JSONL、SHA-256 哈希链、按 epoch 分片可整体删除 |
 | **L1 视图** | AI文断言、项目文档、关系边 | 可检索、可压缩、可遗忘 |
 | **注入** | 每轮的一小块热记忆 | 有字节上限，进每一轮上下文 |
 
@@ -157,16 +157,26 @@ POST /loom/import         导入记忆包
 
 ```
 ~/.dsh/loom/loom.db          SQLite（claim / doc / doc_rev / edge / FTS）
-~/.dsh/loom/chronicle/       哈希链，按 epoch 分文件
+~/.dsh/loom/chronicle/       哈希链，按 epoch 分文件（明文 JSONL）
 ```
 
 ```bash
 loom export-zip memory.zip    # 记忆 + 文档 + 文档历史 + 关系边
 loom import-zip memory.zip    # merge 模式，重复导入幂等
 loom doc-revs [词]             # 看文档历史版本
-loom epochs / loom shred <id> # 列出 / 销毁时间片（密钥销毁）
+loom epochs / loom shred <id> # 列出 / 删除时间片（正文删除，墓碑留档）
 loom dedupe / loom migrate    # 去重 / 清理历史遗留
 ```
+
+> **从加密版升级**：早期版本把 L0 加密过（每 epoch 一把 AES-256-GCM 密钥）。
+> 现在这一层是明文，旧档案用一次性脚本转换，转换即删掉无用的 `master.key`：
+>
+> ```bash
+> node tools/decrypt-legacy.mjs ~/.dsh/loom/chronicle --dry-run   # 先看会做什么
+> node tools/decrypt-legacy.mjs ~/.dsh/loom/chronicle             # 真转，验链后原子替换
+> ```
+>
+> 脚本逐条解密、重算哈希链、写临时文件 fsync、重新校验通过才 rename 覆盖原文件。
 
 ## 实测数字
 

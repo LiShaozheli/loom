@@ -2,8 +2,8 @@
 // 这些断言对应的都是审查里抓到的真问题，不是凑覆盖率：
 //   · 追加是 O(1)（旧实现每条重读整个 jsonl）
 //   · 截断可检测（旧实现删掉末尾仍报 ok）
-//   · 销毁不可被别的进程复活（旧实现 #save 整份覆盖会写回密钥）
-//   · meta 原子写（旧实现直接覆盖，崩在中间 = 全部密钥不可读）
+//   · 销毁不可被别的进程复活（旧实现 #save 整份覆盖会把删掉的分片写回来）
+//   · meta 原子写（旧实现直接覆盖，崩在中间 = 锚点与墓碑一起失真）
 //   · 跨进程追加不会撞 seq（旧实现没有锁）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,12 @@ function craftLog(dir, epochId, n, sizePerLine = 2600) {
   let prev = 'GENESIS';
   const lines = [];
   for (let i = 0; i < n; i++) {
-    const rec = { seq: i, at: Date.now(), payload: 'x'.repeat(sizePerLine), prevHash: prev };
+    const rec = {
+      seq: i,
+      at: Date.now(),
+      event: { kind: 'other', text: 'x'.repeat(sizePerLine) },
+      prevHash: prev,
+    };
     rec.hash = sha256(JSON.stringify(rec));
     lines.push(JSON.stringify(rec));
     prev = rec.hash;
@@ -123,7 +128,7 @@ test('已销毁的 epoch 不会被另一个陈旧进程复活', () => {
     c.epochs().some((e) => e.id === ep && !e.destroyed),
     false
   );
-  assert.throws(() => c.read(ep), /不存在或已销毁/);
+  assert.throws(() => c.read(ep), /已销毁/);
   assert.throws(() => c.createEpoch(ep), /已被销毁/);
 });
 

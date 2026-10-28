@@ -41,13 +41,22 @@ function boot() {
   return { dir, dbPath, tools };
 }
 
-/** 在指定 epoch 的档案末尾塞一条解不开的记录（模拟密钥丢失 / 文件被改）。 */
-function corruptEpoch(dir, epochId) {
+/**
+ * 在指定 epoch 的档案末尾动手脚。两种坏法对应两种真实故障：
+ *   'tampered'  —— 记录还在、JSON 也合法，但链断（有人改了正文却没改 hash）
+ *   'truncated' —— 文件写到一半断了，最后一行不是合法 JSON（读都读不出来）
+ * @param {'tampered'|'truncated'} how
+ */
+function corruptEpoch(dir, epochId, how = 'tampered') {
   const logPath = path.join(dir, 'chronicle', 'epochs', `${epochId}.jsonl`);
+  if (how === 'truncated') {
+    fs.appendFileSync(logPath, '{"seq":9999,"at":0,"event":{"kind":"msg"');
+    return logPath;
+  }
   const tail = {
     seq: 9999,
-    at: new Date().toISOString(),
-    payload: Buffer.from('not-a-real-ciphertext').toString('base64'),
+    at: Date.now(),
+    event: { kind: 'other', text: '擅自塞进来的' },
     hash: 'deadbeef',
     prevHash: 'cafebabe',
   };
@@ -80,7 +89,7 @@ test('memory_archive_search 把读不出来的 epoch 报成 skipped', async () =
   assert.ok(search, 'memory_archive_search 应当已注册');
 
   const { current } = await verify.execute({}, {});
-  corruptEpoch(dir, current);
+  corruptEpoch(dir, current, 'truncated');
 
   const res = await search.execute({ query: '任何词' }, {});
   assert.equal(res.ok, true, '搜索本身不该因为某个 epoch 坏掉就失败');

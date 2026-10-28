@@ -113,7 +113,7 @@ flowchart LR
 | 写入 | `ingest.js` | **唯一**写入口：剥尾 → 建草稿 → 过闸 → 落库 → 追加 L0 |
 | 写入 | `constrain.js` | 生成前约束（must_keep 前移） |
 | 存储 | `sqlite-ledger.js` | claim / doc / doc_rev / edge / FTS |
-| 存储 | `chronicle.js` | epoch 分片、哈希链、AES-256-GCM |
+| 存储 | `chronicle.js` | epoch 分片、明文 JSONL、哈希链 |
 | 读取 | `admission.js` | 要不要查 |
 | 读取 | `router.js` | 查哪类（词面 + 实体 + 类型） |
 | 读取 | `allocate.js` | 预算分配与降级 |
@@ -140,10 +140,9 @@ flowchart LR
 │   ├── external_ref     外部引用时效
 │   └── supersede_log    冲突理由
 ├── chronicle/
-│   ├── meta.json        epoch 表 + 墓碑
-│   ├── master.key       主密钥
+│   ├── meta.json        epoch 表 + 墓碑 + 截断锚点
 │   └── epochs/
-│       └── ep-YYYYMMDD.jsonl   加密事件流（哈希链）
+│       └── ep-YYYYMMDD.jsonl   明文事件流（哈希链）
 └── hook-errors.log      钩子异常与捕获记录
 ```
 
@@ -164,7 +163,7 @@ flowchart LR
 ## 7. 不变量
 
 1. **`ingest()` 是唯一写入断言的地方** —— 剥离尾部只发生一次
-2. **L0 只追加** —— 修改靠新事件，删除靠销毁密钥
-3. **删除 = 加密销毁 + 墓碑** —— 内容不可读，链仍可验
+2. **L0 只追加** —— 修改靠新事件，删除靠删掉整个时间片文件
+3. **删除 = 删正文文件 + 墓碑** —— 内容真的没了，墓碑与其余分片的链仍可验
 4. **压缩失败不丢原文** —— 闸门拒绝只影响 L1
 5. **注入有界** —— 热记忆不超过 `hotBytes`，它进每一轮上下文
