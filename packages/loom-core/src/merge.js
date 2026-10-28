@@ -80,3 +80,24 @@ export function findDuplicates(claims, next) {
   }
   return hits.sort((a, b) => b.score - a.score);
 }
+
+/**
+ * 关键词重合度：问句里有多少二元组在这段话里出现过。
+ *
+ * 与 similarity 的分工：similarity 判"是不是同一件事"（两句都短、长度相近），
+ * 这里判"这段话跟我的问题有没有关系"（问句短、候选长，Dice 会被长度拖死：
+ * 「前面说的登录预发机要注意什么」对上一段 40 字的交代只有 0.17，
+ * 但两者共享 预发/发机/登录 三个实词，人一看就知道有关）。
+ *
+ * @param {string} query
+ * @param {string} text
+ * @returns {{shared:number, ratio:number}}
+ */
+export function overlap(query, text) {
+  const A = bigrams(query);
+  const B = bigrams(text);
+  if (!A.size || !B.size) return { shared: 0, ratio: 0 };
+  let shared = 0;
+  for (const g of A) if (B.has(g)) shared++;
+  return { shared, ratio: shared / A.size };
+}

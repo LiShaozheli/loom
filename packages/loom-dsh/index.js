@@ -22,6 +22,7 @@ import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
 import { readMood, formatState, STATE_TTL_MS } from './vendor/mood.js';
+import { pickQuotes } from './vendor/quotes.js';
 import { findDuplicates } from './vendor/merge.js';
 import { freshnessOf, findContradictions } from './vendor/freshness.js';
 import { messageText, messageKey } from './vendor/archive.js';
@@ -72,6 +73,8 @@ SHARED.denySeen ??= new Map();
 // 每个会话最近一条用户原话。热记忆的 section 是「每轮求值」的，靠它才能做到
 // 「你刚说了什么，就想起什么」。放进程级：插件重载不该把上下文一起丢掉。
 SHARED.lastUser ??= new Map();
+/** 最近几十条用户原话：断言库命中不到时，靠它把"我们之前聊过"翻出来。按会话分开存。 */
+SHARED.recent ??= /** @type {Map<string|null, {at:number, text:string}[]>} */ (new Map());
 
 /**
  * 同一类拒绝在时间窗内只记一行。
@@ -224,6 +227,11 @@ export const internals = {
   getToken: () => SHARED.token,
   // isShellOrigin 声明在本块之后，闭包取（只引用，不在定义期求值）
   getShellOrigin: () => isShellOrigin,
+  pushRecent: (/** @type {string|null} */ sid, /** @type {string} */ text) => {
+    const ring = SHARED.recent.get(sid) ?? [];
+    ring.push({ at: Date.now(), text: String(text) });
+    SHARED.recent.set(sid, ring);
+  },
   getLog: () => SHARED.log,
   getRouteCount: () => SHARED.routes.size,
 };
@@ -486,6 +494,15 @@ export function apply(ctx, config = {}) {
     return String(m.get(null) ?? '');
   };
 
+  // 断言命中不到时的兜底：去翻最近的原话。
+  // 只有 8 条断言的时候，几乎所有断言都已经在热记忆里了，"想起"就退化成空操作；
+  // 但用户真正想让我想起的常常是原话里的细节（"上次那条命令""你说的那个口径"），
+  // 那些细节压根没进断言层。这里做的是有限的原话回捞，不调模型。
+  const browseRecent = (sid, query, seenTexts) => {
+    const ring = SHARED.recent.get(sid ?? null) ?? SHARED.recent.get(null) ?? [];
+    return pickQuotes(ring, query, seenTexts);
+  };
+
   // 「主动想起」：拿这一轮用户刚说的话去重排已有断言，命中的贴几条在热记忆后面。
   // 纯词面打分，不调模型。没命中就什么都不加——空字符串意味着这一轮前缀一字未变。
   const relatedFor = (sid, claims, baseText) => {
@@ -501,7 +518,6 @@ export function apply(ctx, config = {}) {
         minScore: 0.12,
         ctx: { turn: 1, explicit: false },
       });
-      if (!got || !got.items || !got.items.length) return null;
       // 已经在热记忆里的不再重复：同一句话出现两次只会挤掉别的
       const seen = new Set(
         String(baseText ?? '')
@@ -509,14 +525,27 @@ export function apply(ctx, config = {}) {
           .filter((l) => l.startsWith('- '))
           .map((l) => l.slice(2).trim())
       );
-      const fresh = got.items.filter((it) => {
+      // 注意：断言层没有命中时不能直接 return——那正是最需要翻原话的时候。
+      // 这里曾经写成 `if (!items.length) return null`，结果断言少的时候这个功能等于没接。
+      const fresh = (got?.items ?? []).filter((it) => {
         const one = /** @type {any} */ (it);
         const aiw = String(one?.text ?? one?.claim?.aiw ?? one?.aiw ?? '').trim();
         return aiw && !seen.has(aiw);
       });
-      if (!fresh.length) return null;
-      const block = buildRelatedBlock(fresh, { maxBytes: hotRelatedBytes, maxItems: 3 });
-      return block.count ? block : null;
+      if (fresh.length) {
+        const block = buildRelatedBlock(fresh, { maxBytes: hotRelatedBytes, maxItems: 3 });
+        if (block.count) return block;
+      }
+      // 断言里没有新东西 → 翻原话。这一步才是"自己想起来"的来源。
+      const quotes = browseRecent(sid, query, seen);
+      if (!quotes.length) return null;
+      const lines = quotes.map((q) => `- 你之前说过：「${q}」`);
+      const text = `
+## 这一轮可能用得上的原话
+${lines.join(String.fromCharCode(10))}`;
+      const bytes = Buffer.byteLength(text, 'utf8');
+      if (bytes > hotRelatedBytes) return null;
+      return { text, bytes, count: quotes.length };
     } catch (err) {
       hookLog(err, 'related memory failed');
       return null;
@@ -802,6 +831,12 @@ ${rel.text}`,
             try {
               SHARED.lastUser.set(session?.id ?? null, human.slice(0, 2000));
               SHARED.lastUser.set(null, human.slice(0, 2000));
+              for (const key of [session?.id ?? null, null]) {
+                const ring = SHARED.recent.get(key) ?? [];
+                ring.push({ at: Date.now(), text: human.slice(0, 400) });
+                if (ring.length > 40) ring.splice(0, ring.length - 40);
+                SHARED.recent.set(key, ring);
+              }
             } catch {
               /* 登记失败只影响「主动想起」，不影响归档 */
             }
