@@ -69,7 +69,9 @@ export function formatState(signal, topic) {
     .trim();
   const short = t.length > 28 ? `${t.slice(0, 28)}…` : t;
   const degree = signal.level >= 3 ? '明显' : signal.level === 2 ? '偏' : '略有';
-  return short ? `${STATE_PREFIX}：${degree}${signal.mood}（起因：${short}）` : `${STATE_PREFIX}：${degree}${signal.mood}`;
+  return short
+    ? `${STATE_PREFIX}：${degree}${signal.mood}（起因：${short}）`
+    : `${STATE_PREFIX}：${degree}${signal.mood}`;
 }
 
 /** 判断一条断言是不是状态层（注入与召回都要把它单独对待） */

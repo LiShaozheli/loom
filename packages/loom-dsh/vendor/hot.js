@@ -86,7 +86,9 @@ export function buildHotMemory(claims, opts = {}) {
   const hidden = omitted ? `\n（另有 ${omitted} 条未展开，需要时用 memory_recall 取）` : '';
 
   const body = lines.join('\n');
-  const text = body ? `## LOOM 记忆（本轮自动注入）\n${body}${hidden}${stateLine}` : stateLine.slice(2);
+  const text = body
+    ? `## LOOM 记忆（本轮自动注入）\n${body}${hidden}${stateLine}`
+    : stateLine.slice(2);
   return { text, counts, bytes: bytesOf(text), omitted, tainted, states: states.length };
 }
 

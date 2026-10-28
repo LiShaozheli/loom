@@ -22,6 +22,7 @@ import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
 import { readMood, formatState, STATE_TTL_MS } from './vendor/mood.js';
+import { findDuplicates } from './vendor/merge.js';
 import { messageText, messageKey } from './vendor/archive.js';
 import { runLoomCommand } from './vendor/command.js';
 import { Chronicle } from './vendor/chronicle.js';
@@ -638,6 +639,26 @@ ${rel.text}`,
   }
 
   /** 收下一条内容：文档一定留，claim 能过闸门才留 */
+  // 同一件事说过三遍就别躺三条：新的留下，旧的标失效并指向新的。
+  // 这就是用户说的第三档——链路本身就是摘要，原文在 L0 里一个字都不动。
+  const absorb = (claim) => {
+    if (!claim) return [];
+    try {
+      const pool = ledger.active(claim.kind ?? 'fact');
+      const dups = findDuplicates(pool, {
+        id: claim.id,
+        aiw: claim.aiw,
+        kind: claim.kind ?? 'fact',
+      });
+      for (const d of dups) ledger.supersede(d.id, claim.id, `重复合并 ${d.score.toFixed(2)}`);
+      if (dups.length) hookLog(null, `merged ${dups.length} into ${claim.id}`);
+      return dups;
+    } catch (err) {
+      hookLog(err);
+      return [];
+    }
+  };
+
   const saveCaptured = (raw, kind, sessionId) => {
     const content = String(raw ?? '').trim();
     if (!content) return null;
@@ -662,6 +683,7 @@ ${rel.text}`,
       claimId = r.claim.id;
       epoch = chronicle.currentEpoch({ everyDays: epochDays });
       chronicle.append(epoch, { claimId, kind, aiw: r.claim.aiw, at: Date.now() });
+      absorb(r.claim);
     }
     return { docId: doc.id, claimId, rejected: r.ok ? null : r.gate.verdict, kind };
   };
@@ -841,6 +863,8 @@ ${rel.text}`,
           aiw: r.claim.aiw,
           at: Date.now(),
         });
+        // 手写一条重复的也算重复：同一个意思留两条，召回时必然出现两遍
+        absorb(r.claim);
       }
       return {
         ok: r.ok,
