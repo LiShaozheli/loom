@@ -84,6 +84,9 @@ export function ingest(input) {
     epochId,
     taint: input.taint ?? 'none',
     validFrom: input.validFrom ?? Date.now(),
+    // 未来时间 = 到期自动失效；null = 一直有效。
+    // 一条「现在有几条记忆」的读数三天后就是假话，必须能自己过期。
+    validUntil: input.validUntil ?? null,
     salience: 1,
     useCount: 0,
     cold: false,

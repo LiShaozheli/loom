@@ -23,6 +23,7 @@ import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
 import { readMood, formatState, STATE_TTL_MS } from './vendor/mood.js';
 import { findDuplicates } from './vendor/merge.js';
+import { freshnessOf, findContradictions } from './vendor/freshness.js';
 import { messageText, messageKey } from './vendor/archive.js';
 import { runLoomCommand } from './vendor/command.js';
 import { Chronicle } from './vendor/chronicle.js';
@@ -652,7 +653,17 @@ ${rel.text}`,
       });
       for (const d of dups) ledger.supersede(d.id, claim.id, `重复合并 ${d.score.toFixed(2)}`);
       if (dups.length) hookLog(null, `merged ${dups.length} into ${claim.id}`);
-      return dups;
+
+      // 被新数据推翻：同一件事的两次读数，旧的必须让位。
+      // 不合并数字不同的（那是两条事实），但读数变了就不能两个现状并存。
+      const stale = findContradictions(pool, {
+        id: claim.id,
+        aiw: claim.aiw,
+        kind: claim.kind ?? 'fact',
+      });
+      for (const old of stale) ledger.supersede(old.id, claim.id, '被新数据推翻');
+      if (stale.length) hookLog(null, `stale ${stale.length} -> ${claim.id}`);
+      return [...dups, ...stale];
     } catch (err) {
       hookLog(err);
       return [];
@@ -677,6 +688,10 @@ ${rel.text}`,
       title: makeTitle(content),
       source: { eventId: sessionId ? `#会话:${String(sessionId).slice(0, 8)}` : '#对话' },
       sessionId: sessionId ?? null,
+      // 带计数单位的句子是一次读数，三天后就是假话：让它自己过期，别等人发现
+      ...(freshnessOf(content).snapshot
+        ? { validUntil: Date.now() + freshnessOf(content).ttlMs }
+        : {}),
     });
     let claimId = null;
     if (r.ok) {
@@ -854,6 +869,9 @@ ${rel.text}`,
         // 让使用者为了过校验去编一个来源，是把结构信息推给人填。
         source: { eventId: parseTail(args.line)?.source ?? '#会话' },
         sessionId: exec?.agent?.id ?? null,
+        ...(freshnessOf(args.line).snapshot
+          ? { validUntil: Date.now() + freshnessOf(args.line).ttlMs }
+          : {}),
       });
       if (r.ok) {
         epoch = chronicle.currentEpoch({ everyDays: epochDays });

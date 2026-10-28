@@ -193,8 +193,8 @@ export class SqliteLedger {
     const bg = bigrams(`${claim.aiw} ${claim.title} ${claim.body ?? ''}`);
     this.db
       .prepare(
-        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,salience,use_count,cold,session_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,valid_to,salience,use_count,cold,session_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         claim.id,
@@ -208,6 +208,7 @@ export class SqliteLedger {
         claim.epochId,
         claim.taint ?? 'none',
         claim.validFrom,
+        claim.validUntil ?? null,
         claim.salience ?? 1,
         claim.useCount ?? 0,
         claim.cold ? 1 : 0,
@@ -253,8 +254,11 @@ export class SqliteLedger {
    * @param {{session?:string|null}} [opts] 传 session 时只返回「本会话 + 全局」的条目
    */
   active(kind, opts = {}) {
-    const where = ['valid_to IS NULL'];
-    const args = [];
+    // 两种失效共用一个列：到期（未来时间已经过去）与被取代（写成了过去的 now）。
+    // 所以判据必须是「没有失效时间，或者失效时间还没到」。
+    const where = ['(valid_to IS NULL OR valid_to > ?)'];
+    /** @type {(number|string)[]} */
+    const args = [Date.now()];
     if (kind) {
       where.push('kind = ?');
       args.push(kind);
@@ -275,8 +279,10 @@ export class SqliteLedger {
    */
   stats() {
     const rows = this.db
-      .prepare('SELECT kind, COUNT(*) AS n FROM claim WHERE valid_to IS NULL GROUP BY kind')
-      .all();
+      .prepare(
+        'SELECT kind, COUNT(*) AS n FROM claim WHERE valid_to IS NULL OR valid_to > ? GROUP BY kind'
+      )
+      .all(Date.now());
     const byKind = {};
     let total = 0;
     for (const r of rows) {
@@ -291,9 +297,9 @@ export class SqliteLedger {
     return this.db
       .prepare(
         `SELECT id, kind, aiw, valid_from FROM claim
-         WHERE valid_to IS NULL ORDER BY valid_from DESC LIMIT ?`
+         WHERE valid_to IS NULL OR valid_to > ? ORDER BY valid_from DESC LIMIT ?`
       )
-      .all(limit)
+      .all(Date.now(), limit)
       .map((r) => ({ id: r.id, kind: r.kind, aiw: r.aiw, validFrom: r.valid_from }));
   }
 
@@ -328,12 +334,13 @@ export class SqliteLedger {
 
     const sql = kind
       ? `SELECT c.* FROM claim_fts f JOIN claim c ON c.rowid = f.rowid
-         WHERE claim_fts MATCH ? AND c.valid_to IS NULL AND c.kind = ?
+         WHERE claim_fts MATCH ? AND (c.valid_to IS NULL OR c.valid_to > ?) AND c.kind = ?
          ORDER BY bm25(claim_fts) LIMIT ?`
       : `SELECT c.* FROM claim_fts f JOIN claim c ON c.rowid = f.rowid
-         WHERE claim_fts MATCH ? AND c.valid_to IS NULL
+         WHERE claim_fts MATCH ? AND (c.valid_to IS NULL OR c.valid_to > ?)
          ORDER BY bm25(claim_fts) LIMIT ?`;
-    const args = kind ? [match, kind, limit] : [match, limit];
+    // 顺序与 SQL 里的 ? 一一对应：kind 分支是 match → now → kind → limit
+    const args = kind ? [match, Date.now(), kind, limit] : [match, Date.now(), limit];
     try {
       const rows = this.db.prepare(sql).all(...args);
       if (rows.length) {
