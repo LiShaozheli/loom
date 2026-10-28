@@ -112,3 +112,26 @@ test('密钥不进断言层（原文照旧归档，但不该被注入每一轮�
   );
   assert.equal(pickDurable('api_key: abcdef123456 以后都用这个').capture, false);
 });
+
+test('带具体标记的句子不用线索词也记（IP / 路径 / 版本）', () => {
+  const ip = pickDurable('那台预发机走跳板机 10.8.2.4，用 deploy 账号登录。');
+  assert.equal(ip.capture, true);
+  assert.equal(ip.kind, 'fact');
+  assert.equal(pickDurable('路径是 D:/work/loom/packages').capture, true);
+  assert.equal(pickDurable('版本定在 v1.2.3').capture, true);
+});
+
+test('标记句里含"改成"也只当事实，不当决策记录', () => {
+  const got = pickDurable('端口改成 8081 了');
+  assert.equal(got.capture, true);
+  assert.equal(got.kind, 'fact');
+});
+
+test('只有标记、不像人话的噪声不记（后台任务串、裸路径）', () => {
+  assert.equal(
+    pickDurable('background job bash-32dd35e397d0407c (bash: cd "C:/Users/x")').capture,
+    false
+  );
+  assert.equal(pickDurable('"C:/Users/11547/.dsh/loom/hook-errors.log"').capture, false);
+  assert.equal(pickDurable('127.0.0.1:8080').capture, false);
+});

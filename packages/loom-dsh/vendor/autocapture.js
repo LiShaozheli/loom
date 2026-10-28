@@ -7,6 +7,7 @@
  * 判据（全部是规则，不调模型）：
  *   强线索   「记住 / 以后 / 约定 / 必须 / 不要 / 决定用」——几乎一定是记忆
  *   弱线索   含标识符或参数的断言句（端口 8081、用 pnpm、路径 …）
+ *   具体标记 IP / 绝对路径 / 端口 / 版本号 / 单号——不用线索词也值得记
  *   排除     疑问句、纯指令（帮我改…）、太短、太长、纯寒暄
  */
 
@@ -20,27 +21,32 @@ const WEAK_STRICT = /端口|路径|版本|地址|密码|账号|用\s?[A-Za-z]|�
 // normal：把"关于项目和偏好"的第一人称陈述也算进来——漏记比脏记更让人失望
 const WEAK_NORMAL =
   /喜欢|不喜欢|习惯|偏好|希望|讨厌|受不了|一般|通常|总是|从不|这个项目|本项目|我们|我这边|我的|团队|规范|约定|风格/;
+// 具体标记：IP、绝对路径、端口、版本号、单号。
+// 这类句子不用任何线索词也值得记——「预发机走跳板机 10.8.2.4」里没有
+// 「记住/必须」这些词，但它就是一条以后会用上的事实。只按线索词收，
+// 库里的条数永远长不起来，用户看到的还是「就记了几条」。
+const IDENT =
+  /\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z]:[\\/][^\s，。；]+|\d{2,5}\s*端口|:\d{2,5}|v?\d+\.\d+\.\d+|#\d{2,}/;
 // 密钥不进断言层。原文归档里照旧有（那是用户自己贴的），但把它变成一条
 // 「事实」再注入到每一轮上下文，等于把凭据散到所有后续会话里。
+// 门槛必须够长：`sk-` 后面只要求 8 个字符时，`task-aiw-03.txt` 里的
+// "sk-aiw-03.txt" 会被当成 OpenAI 密钥，真实档案 243 条用户消息里
+// 有 57 条（23%）就这么被静默丢掉——用户看到的现象是"怎么还是只记几条"。
 const SECRET =
-  /sk-[A-Za-z0-9._-]{8,}|Bearer\s+[A-Za-z0-9._-]{10,}|api[_-]?key\s*[:：=]\s*\S{6,}|密码\s*[:：=]\s*\S{4,}/i;
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9._-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}|(?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:：=]\s*\S{8,}|(?:密码|口令)\s*[:：=]\s*\S{4,}/i;
 
 const QUESTION = /[?？]|吗|呢|怎么|如何|为什么|是不是|能不能|有没有|对不对|行不行|好不好|咋回事/;
 const PURE_TASK =
   /^(帮|请|把|改|写|实现|修复|跑|执行|加|删|部署|提交|重跑|生成|整理|格式化|看看|检查)/;
 const AFFIRM = /^(好|行|可以|嗯|收到|谢谢|继续|ok)[。！!.~]*$/i;
 
+/** @type {[string, RegExp][]} */
 const KIND_HINT = [
   ['rule', /必须|禁止|不能|不要|一律|红线|务必/],
   ['pref', /喜欢|偏好|习惯|倾向|以后凡|以后都|以后要|以后一律|都要|统一用|默认用|一律用/],
   ['proc', /流程|步骤|先.*再|顺序/],
   ['decision', /决定|定了|拍板|改成|换成|采用/],
 ];
-
-/**
- * @param {string} text
- * @returns {{capture:boolean, kind:string, reason:string, text:string}}
- */
 
 /**
  * 去掉宿主塞进来的运行时上下文。
@@ -72,6 +78,11 @@ export function stripRuntimeNoise(text) {
   return raw.slice(0, cut).trim();
 }
 
+/**
+ * @param {string} text
+ * @param {{level?: string}} [opts]
+ * @returns {{capture:boolean, kind:string, reason:string, text:string}}
+ */
 export function pickDurable(text, { level = 'normal' } = {}) {
   const raw = String(text ?? '').trim();
   if (!raw) return { capture: false, kind: 'fact', reason: 'empty', text: '' };
@@ -89,6 +100,10 @@ export function pickDurable(text, { level = 'normal' } = {}) {
   // 于是「禁止一切加密功能！！完全不理解为什么会出现」这种硬规则被当成疑问扔掉。
   // 强线索命中就算数，只有「通篇是个问号结尾的疑问句、且没有感叹」才丢。
   // 引号里的话不算数：「文档里写着『记住要先备份』」是在引用，不是在交代。
+  // 「像句话」：有具体标记还不够，还得是人在交代事情。
+  // 真档案里标识符命中过两条纯噪声（后台任务串、裸盘符路径），
+  // 收进断言层只会污染上下文。
+  const talks = /[一-龥]{4,}/.test(raw) && !/^\s*["']?[A-Za-z]:[/]/.test(raw);
   const unquoted = raw.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/g, ' ');
   const strong = STRONG.test(unquoted);
   if (strong) {
@@ -98,17 +113,23 @@ export function pickDurable(text, { level = 'normal' } = {}) {
     if (QUESTION.test(raw)) return { capture: false, kind: 'fact', reason: 'question', text: raw };
     if (PURE_TASK.test(raw))
       return { capture: false, kind: 'fact', reason: 'pure-task', text: raw };
-    const weak = WEAK_STRICT.test(raw) || (level !== 'strict' && WEAK_NORMAL.test(raw));
+    const weak =
+      WEAK_STRICT.test(raw) ||
+      (talks && IDENT.test(raw)) ||
+      (level !== 'strict' && WEAK_NORMAL.test(raw));
     if (!weak) return { capture: false, kind: 'fact', reason: 'no-signal', text: raw };
     // 弱线索里照样有问句混进来（「这个项目为什么用 pnpm？」），那是在问不是交代
     if (QUESTION.test(raw)) return { capture: false, kind: 'fact', reason: 'question', text: raw };
   }
 
-  const hits = KIND_HINT.filter(([, re]) => /** @type {RegExp} */ (re).test(raw)).map(([k]) => k);
+  // 带具体标记的句子按「事实」收：不要因为句中有"改成/换成"就被算成决策记录。
+  // 「端口改成 8081」是事实，不是拍板。（talks 已在上面判定过，这里只决定 reason）
+  const identifiable = !strong && IDENT.test(raw) && talks;
+  const hits = KIND_HINT.filter(([, re]) => re.test(raw)).map(([k]) => k);
   return {
     capture: true,
-    kind: hits[0] ?? 'fact',
-    reason: strong ? 'explicit' : 'weak-signal',
+    kind: strong ? (hits[0] ?? 'fact') : 'fact',
+    reason: strong ? 'explicit' : identifiable ? 'identifier' : 'weak-signal',
     text: raw,
   };
 }
