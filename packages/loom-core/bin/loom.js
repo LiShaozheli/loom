@@ -9,8 +9,8 @@
  *   loom export <file>        导出可移植 JSON
  *   loom import <file>        导入（按内容指纹去重）
  *   loom decay [--apply]      遗忘扫描（默认预览）
- *   loom epochs               列出时间片
- *   loom shred <epochId>      销毁一个时间片（密钥销毁，墓碑留链）
+ *   loom epochs               列出原文分成哪几段（每段一个文件）
+ *   loom shred <编号>         删掉一整段原文（留墓碑，其余段的链仍可验）
  */
 
 import {
@@ -87,7 +87,7 @@ switch (cmd) {
     break;
   case 'shred':
     if (!arg) {
-      console.error('用法：loom shred <epochId> [原因]');
+      console.error('用法：loom shred <段编号> [原因]   （段编号见 loom epochs）');
       process.exit(2);
     }
     shredCmd(arg, args[2]);

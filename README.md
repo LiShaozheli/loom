@@ -15,7 +15,7 @@ LOOM 分成三层，各管一件事：
 
 | 层 | 存什么 | 特点 |
 | --- | --- | --- |
-| **L0 原文** | 每一条消息（含寒暄、口癖、粘贴） | 追加式、明文 JSONL、SHA-256 哈希链、按 epoch 分片可整体删除 |
+| **L0 原文** | 每一条消息（含寒暄、口癖、粘贴） | 追加式、明文 JSONL、SHA-256 哈希链，按天分成若干文件（可整段删除） |
 | **L1 视图** | AI文断言、项目文档、关系边 | 可检索、可压缩、可遗忘 |
 | **注入** | 每轮的一小块热记忆 | 有字节上限，进每一轮上下文 |
 
@@ -149,7 +149,7 @@ POST /loom/import         导入记忆包
 | `autoCapture` | true | 从对话里自动挑值得记的 |
 | `autoCaptureLevel` | normal | `normal` 连偏好陈述一起记；`strict` 只认标识符与参数 |
 | `budget` | 300 | 单次召回的 token 预算 |
-| `epochDays` | 7 | L0 时间片长度（删除权的最小单位） |
+| `epochDays` | 7 | 原文文件多少天切一个（删除的最小单位） |
 | `render` | legend | 取回渲染：legend / plain / xml |
 | `scope` | global | global 跟着用户走；workspace 只属于当前工作区 |
 
@@ -157,18 +157,18 @@ POST /loom/import         导入记忆包
 
 ```
 ~/.dsh/loom/loom.db          SQLite（claim / doc / doc_rev / edge / FTS）
-~/.dsh/loom/chronicle/       哈希链，按 epoch 分文件（明文 JSONL）
+~/.dsh/loom/chronicle/       原文，哈希链，按天分文件（明文 JSONL）
 ```
 
 ```bash
 loom export-zip memory.zip    # 记忆 + 文档 + 文档历史 + 关系边
 loom import-zip memory.zip    # merge 模式，重复导入幂等
 loom doc-revs [词]             # 看文档历史版本
-loom epochs / loom shred <id> # 列出 / 删除时间片（正文删除，墓碑留档）
+loom epochs / loom shred <id> # 列出 / 删除某一段原文（墓碑留档）
 loom dedupe / loom migrate    # 去重 / 清理历史遗留
 ```
 
-> **从加密版升级**：早期版本把 L0 加密过（每 epoch 一把 AES-256-GCM 密钥）。
+> **从加密版升级**：早期版本把原文加密过（每段一把 AES-256-GCM 密钥）。
 > 现在这一层是明文，旧档案用一次性脚本转换，转换即删掉无用的 `master.key`：
 >
 > ```bash

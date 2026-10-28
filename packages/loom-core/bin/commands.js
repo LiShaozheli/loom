@@ -111,7 +111,7 @@ export function demo() {
     after = e.message;
   }
   console.log(
-    `   删除 epoch：事件 ${before} 条 → ${after}；墓碑 ${chronicle.isDestroyed(epoch) ? '已留' : '缺失'}`
+    `   删除这段原文：事件 ${before} 条 → ${after}；墓碑 ${chronicle.isDestroyed(epoch) ? '已留' : '缺失'}`
   );
   console.log(`   链仍可验：${JSON.stringify(chronicle.verify(epoch))}`);
 

@@ -2062,7 +2062,7 @@ export function apply(ctx, config = {}) {
     name: 'memory_forget',
     description:
       '让一条记忆失效（不物理删除）：标 validTo、指向一条墓碑，并在 L0 记一笔。' +
-      '整段销毁要用 CLI 的 epoch 删除（直接删正文文件），这里只处理单条。',
+      '要删掉一整段原文，用命令行 loom shred <编号>（直接把文件删了），这里只处理单条。',
     parameters: {
       type: 'object',
       properties: {

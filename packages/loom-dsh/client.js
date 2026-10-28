@@ -737,7 +737,7 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
             h(
               'div',
               { className: 'lm-kv' },
-              h('span', { className: 'k' }, '编年层'),
+              h('span', { className: 'k' }, '当前原文文件'),
               h('span', { className: 'v' }, String((d && d.epoch) || '—'))
             ),
             h(
@@ -1479,7 +1479,7 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
                 k: 'epochDays',
                 label: '时间片长度',
                 unit: '天',
-                hint: '删除的最小单位：删一段时间片 = 整段不可读，链仍可验。',
+                hint: '原文按这个天数切成一个个文件；删就是删掉整个文件，删了就再也搜不到那段时间的原话。',
                 presets: [7, 30],
               })
             )
