@@ -185,3 +185,16 @@ test('重建实例后 head 自愈：不需要整文件扫描也能接上', () =>
     [0, 1, 2, 3]
   );
 });
+
+// 用户的原始设计只有三样东西：原文、AI文、AI文摘要。
+// 原文是**绝对不能删**的那一层——它是唯一能还原「当时到底说了什么」的证据。
+// AI文 与摘要可以随着跨对话压缩被合并、被取代，但那发生在 L1（claim 的 validTo /
+// supersede），不该出现任何「顺手把档案分区删掉」的路径。
+test('源码里没有自动删档案的路径：destroyEpoch 只许 CLI 手动调', () => {
+  const srcDir = path.join(import.meta.dirname, '..', 'src');
+  const offenders = fs
+    .readdirSync(srcDir)
+    .filter((f) => f.endsWith('.js') && f !== 'chronicle.js')
+    .filter((f) => /\bdestroyEpoch\s*\(/.test(fs.readFileSync(path.join(srcDir, f), 'utf8')));
+  assert.deepEqual(offenders, [], 'src/ 里出现 destroyEpoch 调用，等于给「自动删原文」开了口子');
+});
