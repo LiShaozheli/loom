@@ -135,3 +135,19 @@ test('只有标记、不像人话的噪声不记（后台任务串、裸路径�
   assert.equal(pickDurable('"C:/Users/11547/.dsh/loom/hook-errors.log"').capture, false);
   assert.equal(pickDurable('127.0.0.1:8080').capture, false);
 });
+
+test('一段话太长就不收成断言（长段落留给原话回捞）', () => {
+  // 回填旧档时出现过：一条 230 字的技术设想因为命中「先不」被当成规则收进来，
+  // 整段压成一行既不像断言，也没法在需要时单独被想起。
+  const long = `${'以后一律禁止一切加密功能，'.repeat(16)}就这样`;
+  assert.ok(long.length > 160, `样本长度 ${long.length}`);
+  const got = pickDurable(long);
+  assert.equal(got.capture, false);
+  assert.equal(got.reason, 'too-long-to-assert');
+});
+
+test('一句话的硬规则仍然收，长度上限不误伤', () => {
+  const got = pickDurable('全部记忆都明文保存归档，禁止一切加密功能！！！');
+  assert.equal(got.capture, true);
+  assert.equal(got.kind, 'rule');
+});

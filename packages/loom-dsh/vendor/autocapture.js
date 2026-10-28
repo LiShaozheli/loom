@@ -17,7 +17,7 @@
 const STRONG =
   /记住|记一下|记下|记着|以后凡|以后都|以后要|以后别|以后不|以后一律|约定|我们说好|必须|禁止|一律|不准|别再|只能|都要|永远别|不要用|决定用|默认用|统一用/;
 // strict：只认标识符与参数（旧行为）
-const WEAK_STRICT = /端口|路径|版本|地址|密码|账号|用\s?[A-Za-z]|改成|换成|固定在|定在|配置/;
+const WEAK_STRICT = /端口|路径|版本|地址|密码|账号|用\s?(?:pnpm|npm|yarn|bun|node|deno|python|pip|git|docker|curl|vite|jest|vitest|tsc|biome|eslint|prettier|rust|go|java|react|vue|svelte|tailwind)|改成|换成|固定在|定在|配置/;
 // normal：把"关于项目和偏好"的第一人称陈述也算进来——漏记比脏记更让人失望
 const WEAK_NORMAL =
   /喜欢|不喜欢|习惯|偏好|希望|讨厌|受不了|一般|通常|总是|从不|这个项目|本项目|我们|我这边|我的|团队|规范|约定|风格/;
@@ -25,6 +25,8 @@ const WEAK_NORMAL =
 // 这类句子不用任何线索词也值得记——「预发机走跳板机 10.8.2.4」里没有
 // 「记住/必须」这些词，但它就是一条以后会用上的事实。只按线索词收，
 // 库里的条数永远长不起来，用户看到的还是「就记了几条」。
+const MAX_CLAIM_CHARS = 160;
+
 const IDENT =
   /\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z]:[\\/][^\s，。；]+|\d{2,5}\s*端口|:\d{2,5}|v?\d+\.\d+\.\d+|#\d{2,}/;
 // 密钥不进断言层。原文归档里照旧有（那是用户自己贴的），但把它变成一条
@@ -121,6 +123,12 @@ export function pickDurable(text, { level = 'normal' } = {}) {
     // 弱线索里照样有问句混进来（「这个项目为什么用 pnpm？」），那是在问不是交代
     if (QUESTION.test(raw)) return { capture: false, kind: 'fact', reason: 'question', text: raw };
   }
+
+  // 一条断言该是一句话。长段落里往往混着几件事（假设、举例、反问、两个不同的话题），
+  // 整段压成一行既不像断言，也没法在需要时被单独想起——回填旧档时就有一条 230 字的
+  // 技术设想被当成「规则」收了进来。长内容留给原话回捞去命中原文，不进断言层。
+  if (raw.length > MAX_CLAIM_CHARS)
+    return { capture: false, kind: 'fact', reason: 'too-long-to-assert', text: raw };
 
   // 带具体标记的句子按「事实」收：不要因为句中有"改成/换成"就被算成决策记录。
   // 「端口改成 8081」是事实，不是拍板。（talks 已在上面判定过，这里只决定 reason）
