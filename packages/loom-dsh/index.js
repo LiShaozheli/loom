@@ -1788,6 +1788,8 @@ export function apply(ctx, config = {}) {
 
       let claimId = null;
       let rejected = null;
+      /** @type {string|null} */
+      let why = null;
       const r = ingest({
         line: content,
         body: content,
@@ -1803,6 +1805,12 @@ export function apply(ctx, config = {}) {
         chronicle.append(epoch, { claimId, kind, aiw: r.claim.aiw, at: Date.now() });
       } else {
         rejected = r.gate.verdict;
+        // 光说「被拒了」等于没说：把第一条具体原因带出来，才知道要不要改写、怎么改。
+        // 文档已经存下了，这里丢掉的只是那一条短断言。
+        const first = (r.gate.issues ?? []).find((i) => i.level === 'ERROR' || i.level === 'WARN');
+        why = first
+          ? `${first.level} ${first.code ?? ''} ${first.msg ?? ''}`.replace(/\s+/g, ' ').trim()
+          : null;
       }
 
       return {
@@ -1812,6 +1820,7 @@ export function apply(ctx, config = {}) {
         kind,
         due: intent.due,
         rejected,
+        ...(why ? { rejectedWhy: why } : {}),
       };
     },
   });

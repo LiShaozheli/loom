@@ -78,3 +78,37 @@ test('没有标记时原样返回', () => {
   assert.equal(stripRuntimeNoise('记住：端口 8081'), '记住：端口 8081');
   assert.equal(stripRuntimeNoise(''), '');
 });
+
+// 真实会话里暴露的两个漏记，都是「强线索被疑问判定吃掉」：
+//   ① 用户下一段硬规则，因为句中带「为什么」被整句判成疑问丢掉
+//   ② 「以后凡是…」不在强线索词表里，于是 no-signal
+test('强线索优先于疑问判定（带了感叹或陈述就是在交代，不是在问）', () => {
+  const rule =
+    '把这个加密功能删掉吧，根本不需要！全部记忆都明文保存归档，禁止一切加密功能！！！完全不理解这个加密为什么会出现！！';
+  const r = pickDurable(rule);
+  assert.equal(r.capture, true, '这句是硬规则，不该因为出现「为什么」就丢掉');
+  assert.equal(r.kind, 'rule');
+
+  // 真的在问，仍然不记
+  assert.equal(pickDurable('为什么面板打不开？').capture, false);
+  assert.equal(pickDurable('为什么不能记住这条？').capture, false);
+});
+
+test('「以后凡是」「一律」「不准」这类变体也算明确交代', () => {
+  assert.equal(pickDurable('以后凡是面板上的文案，都用中文说人话').capture, true);
+  assert.equal(pickDurable('以后凡是面板上的文案，都用中文说人话').kind, 'pref');
+  assert.equal(pickDurable('文档里一律不准出现英文术语').capture, true);
+  assert.equal(pickDurable('以后不准再问我这种问题').capture, true);
+});
+
+test('密钥不进断言层（原文照旧归档，但不该被注入每一轮上下文）', () => {
+  assert.equal(
+    pickDurable('qwen 我用的是按量付费的，sk-ws-H.YDXPMPD.ADcU.MEUCIEYjotuh').capture,
+    false
+  );
+  assert.equal(
+    pickDurable('qwen 我用的是按量付费的，sk-ws-H.YDXPMPD.ADcU.MEUCIEYjotuh').reason,
+    'secret'
+  );
+  assert.equal(pickDurable('api_key: abcdef123456 以后都用这个').capture, false);
+});
