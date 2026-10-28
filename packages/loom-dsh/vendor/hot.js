@@ -23,7 +23,7 @@ const bytesOf = (s) => Buffer.byteLength(s, 'utf8');
 /**
  * @param {{kind:string, aiw:string, title?:string, validFrom?:number, cold?:boolean, taint?:string}[]} claims
  * @param {{maxBytes?:number, maxRules?:number, maxPrefs?:number, maxFacts?:number, appendOnly?:boolean, order?:number}} [opts]
- * @returns {{text:string, counts:{rule:number,pref:number,fact:number}, bytes:number, omitted:number, tainted:number}}
+ * @returns {{text:string, counts:{rule:number,pref:number,fact:number}, bytes:number, omitted:number, tainted:number, states:number}}
  */
 export function buildHotMemory(claims, opts = {}) {
   const { maxBytes = 2048, maxRules = 20, maxPrefs = 10, maxFacts = 8 } = opts;
@@ -36,9 +36,14 @@ export function buildHotMemory(claims, opts = {}) {
   const rules = live.filter(isRule).slice(0, maxRules);
   const prefs = live.filter(isPref).slice(0, maxPrefs);
   const facts = live
-    .filter((c) => !isRule(c) && !isPref(c))
+    .filter((c) => !isRule(c) && !isPref(c) && c.kind !== 'state')
     .sort((a, b) => (b.validFrom ?? 0) - (a.validFrom ?? 0))
     .slice(0, maxFacts);
+
+  // 状态层（这段时间整体什么状态）单独一行：它不是事实，混进事实里就会被
+  // 当成"用户说过的话"反复引用。只取最新一条，旧的说明没被顶掉，那是 bug。
+  const states = live.filter((c) => c.kind === 'state');
+  const topState = states[0];
 
   const picked = [...rules, ...prefs, ...facts];
   const lines = [];
@@ -56,8 +61,20 @@ export function buildHotMemory(claims, opts = {}) {
     used += cost;
   }
 
-  if (!lines.length) {
-    return { text: '', counts: { rule: 0, pref: 0, fact: 0 }, bytes: 0, omitted: 0, tainted };
+  // 状态层单独一行：它不是事实，混进事实里就会被当成"用户说过的话"反复引用。
+  // 只留一行——它是"我该用什么口气说话"的提示，不是一份情绪档案。
+  const stateLine = topState?.aiw ? `\n\n${String(topState.aiw)}` : '';
+
+  // 一条事实都没有、但状态还在时也要注入：那是"别用上次那种口气"的唯一线索
+  if (!lines.length && !stateLine) {
+    return {
+      text: '',
+      counts: { rule: 0, pref: 0, fact: 0 },
+      bytes: 0,
+      omitted: 0,
+      tainted,
+      states: states.length,
+    };
   }
 
   const counts = {
@@ -68,8 +85,9 @@ export function buildHotMemory(claims, opts = {}) {
 
   const hidden = omitted ? `\n（另有 ${omitted} 条未展开，需要时用 memory_recall 取）` : '';
 
-  const text = `## LOOM 记忆（本轮自动注入）\n${lines.join('\n')}${hidden}`;
-  return { text, counts, bytes: bytesOf(text), omitted, tainted };
+  const body = lines.join('\n');
+  const text = body ? `## LOOM 记忆（本轮自动注入）\n${body}${hidden}${stateLine}` : stateLine.slice(2);
+  return { text, counts, bytes: bytesOf(text), omitted, tainted, states: states.length };
 }
 
 /** 判断注入物是否为空（空就不必注册 section，省一点组装开销） */

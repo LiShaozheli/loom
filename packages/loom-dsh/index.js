@@ -21,6 +21,7 @@ import { buildHotMemory, buildRelatedBlock } from './vendor/hot.js';
 import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
+import { readMood, formatState, STATE_TTL_MS } from './vendor/mood.js';
 import { messageText, messageKey } from './vendor/archive.js';
 import { runLoomCommand } from './vendor/command.js';
 import { Chronicle } from './vendor/chronicle.js';
@@ -360,6 +361,9 @@ export const Config = Schema
       autoCapture: Schema.boolean()
         .description('从对话里自动挑值得记的内容（规则判定，不调模型）')
         .default(true),
+      stateLayer: Schema.boolean()
+        .description('状态层：只记「这段时间整体什么状态」，48 小时失效，不进断言池')
+        .default(true),
       memoryScope: Schema.union([Schema.const('shared'), Schema.const('session')])
         .description('默认范围：shared 所有会话共享；session 每个会话只看自己写的 + 公共条目')
         .default('shared'),
@@ -489,7 +493,8 @@ export function apply(ctx, config = {}) {
     try {
       const got = recall({
         query,
-        claims,
+        // 状态层不算「旧记忆」：它只该以一行状态出现，不该被当成事实翻出来
+        claims: claims.filter((c) => c.kind !== 'state'),
         budget: 160,
         minScore: 0.12,
         ctx: { turn: 1, explicit: false },
@@ -661,6 +666,45 @@ ${rel.text}`,
     return { docId: doc.id, claimId, rejected: r.ok ? null : r.gate.verdict, kind };
   };
 
+  // ---- 状态层：只记「这段时间整体什么状态」 ----
+  // 三条硬约束：只留一条（新的顶掉旧的）、48 小时自动失效、不进断言池。
+  // 情绪写进断言层就是污染——它会被当成一条"规则"注进每一轮上下文。
+  const saveState = (human, sessionId) => {
+    const signal = readMood(human);
+    if (!signal) return null;
+    const line = formatState(signal, human);
+    // 同一条情绪反复出现就别重写了，白增一次写盘
+    const prev = ledger
+      .active('state')
+      .filter((c) => (c.sessionId ?? null) === (sessionId ?? null));
+    if (prev.length === 1 && prev[0].aiw === line) return null;
+
+    const r = ingest({
+      line,
+      body: String(human ?? '').slice(0, 200),
+      kind: 'state',
+      epochId: 'ep-live',
+      ledger,
+      title: '状态',
+      source: { eventId: sessionId ? `#会话:${String(sessionId).slice(0, 8)}` : '#对话' },
+      sessionId: sessionId ?? null,
+      validUntil: Date.now() + STATE_TTL_MS,
+    });
+    if (!r.ok) return null;
+    // 新的顶掉旧的：状态是"当下"，留两条就说明没人收尾
+    for (const old of prev) {
+      if (old.id !== r.claim.id) ledger.supersede(old.id, r.claim.id, '状态更新');
+    }
+    epoch = chronicle.currentEpoch({ everyDays: epochDays });
+    chronicle.append(epoch, {
+      claimId: r.claim.id,
+      kind: 'state',
+      aiw: r.claim.aiw,
+      at: Date.now(),
+    });
+    return r.claim;
+  };
+
   // ---- 原文归档：一条都不丢 ----
   // 先把已归档的指纹读回来，重启后不会重复写
   const archivedKeys = new Set();
@@ -723,6 +767,16 @@ ${rel.text}`,
               SHARED.lastUser.set(null, human.slice(0, 2000));
             } catch {
               /* 登记失败只影响「主动想起」，不影响归档 */
+            }
+          }
+
+          if (role === 'user' && config.stateLayer !== false) {
+            try {
+              const human = stripRuntimeNoise(body);
+              const st = saveState(human, session?.id);
+              if (st) hookLog(null, `state ${st.id}`);
+            } catch (err) {
+              hookLog(err);
             }
           }
 

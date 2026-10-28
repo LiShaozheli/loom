@@ -259,6 +259,7 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
       relation: '关系',
       decision: '决定',
       open: '待办',
+      state: '状态',
     };
 
     const TABS = ['状态', '记忆', '归档', '文档', '设置'];
@@ -1390,6 +1391,11 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
                 k: 'autoCapture',
                 label: '从对话里自动记',
                 hint: '你说的事实、偏好会自己进记忆，不用特意吩咐。',
+              }),
+              h(Toggle, {
+                k: 'stateLayer',
+                label: '记一下状态',
+                hint: '只记你这段时间整体是不爽还是满意，48 小时后自动作废；不记事实，也不当规则用。',
               }),
               h(Choice, {
                 k: 'autoCaptureLevel',

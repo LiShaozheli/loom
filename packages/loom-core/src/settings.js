@@ -37,6 +37,10 @@ export const SETTING_SPECS = Object.freeze({
     max: 4096,
     why: '「主动想起」那一块的字节上限。它每轮跟着用户的话变，所以单独限额，免得挤掉固定的规则。',
   },
+  stateLayer: {
+    kind: 'bool',
+    why: '状态层：只记「这段时间整体什么状态」，48 小时失效，不进断言池。关掉就只记事实与规则。',
+  },
   protocol: { kind: 'bool', why: '是否附带使用说明。' },
   autoCapture: { kind: 'bool', why: '是否从对话里自动记录。' },
   autoCaptureLevel: {
@@ -211,6 +215,7 @@ export function validateChange(current, key, value) {
  * @property {number} [epochDays]
  * @property {number} [hotBytes]
  * @property {boolean} [hot]
+ * @property {boolean} [stateLayer]
  * @property {boolean} [hotRelated]
  * @property {number} [hotRelatedBytes]
  * @property {boolean} [hotAppendOnly]
