@@ -1,4 +1,4 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -64,7 +64,7 @@ test('会话自测：14 轮真实用法', async (t) => {
   const { call, cleanups, names, sections, listeners } = boot(path.join(dir, 'loom.db'));
 
   try {
-    await t.test('0. 十六个工具都在，且注册了两段 prompt', () => {
+    await t.test('0. 十八个工具都在，且注册了两段 prompt', () => {
       assert.deepEqual(names.sort(), [
         'memory_archive_search',
         'memory_decay',
@@ -78,8 +78,10 @@ test('会话自测：14 轮真实用法', async (t) => {
         'memory_outline',
         'memory_recall',
         'memory_related',
+        'memory_selfcheck',
         'memory_settle',
         'memory_stats',
+        'memory_supersede',
         'memory_verify',
         'memory_write',
       ]);
@@ -87,6 +89,13 @@ test('会话自测：14 轮真实用法', async (t) => {
         'loom-hot-memory',
         'loom-memory-protocol',
       ]);
+
+      // 协议文本是写给"下一轮的我"看的说明书：新加的两层如果只活在代码里、
+      // 协议里不提，那模型就永远想不起来该用它们——文档漂移就是功能漂移。
+      const proto = (sections.find((x) => x.name === 'loom-memory-protocol') ?? {}).text ?? '';
+      assert.ok(proto.includes('story'), '协议要提到 story 类');
+      assert.ok(proto.includes('deadline'), '协议要提到 deadline');
+      assert.ok(proto.includes('memory_selfcheck'), '协议要提到自检');
     });
 
     await t.test('1. 写一条：汉字置信 + 无尾也接受', async () => {

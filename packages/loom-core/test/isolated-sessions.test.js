@@ -94,17 +94,21 @@ function fakeEditor(store = {}) {
   };
 }
 
-test('名单里的会话独立，名单外的照旧共享', async () => {
+test('名单里的会话独立，名单外的看不到它的账', async () => {
   const { call, done } = boot({ isolatedSessions: ['sess-B'] });
   await call('memory_write', { line: '会话 A：端口 8081。', kind: 'fact' }, 'sess-A');
   await call('memory_write', { line: '会话 B：端口 9090。', kind: 'fact' }, 'sess-B');
   await call('memory_write', { line: '公共事实：发布走灰度。', kind: 'fact' }, null);
 
-  assert.equal((await call('memory_stats', {}, 'sess-A')).total, 3, 'A 没被点名，仍是共享');
+  // 隔离是双向的：B 看不到 A，A 也看不到 B。
+  // 只做一半的话，「这个群里的记忆留在群里」就没意义——群里说了什么，私聊照样读得到。
+  assert.equal((await call('memory_stats', {}, 'sess-A')).total, 2, 'A 共享，但看不到 B 的条目');
   assert.equal((await call('memory_stats', {}, 'sess-B')).total, 2, 'B 只该看到自己 + 公共');
 
   const outline = await call('memory_outline', {}, 'sess-B');
   assert.equal(JSON.stringify(outline.groups).includes('8081'), false, 'B 不该看到 A 的条目');
+  const outlineA = await call('memory_outline', {}, 'sess-A');
+  assert.equal(JSON.stringify(outlineA.groups).includes('9090'), false, 'A 也不该看到 B 的条目');
   done();
 });
 
@@ -203,7 +207,8 @@ test('/loom/isolate 写进配置、并且立刻生效', async () => {
 
   // 不等重启：同一次 apply 里就该按新范围过滤
   assert.equal((await call('memory_stats', {}, 'sess-B')).total, 1, 'B 立刻只看自己');
-  assert.equal((await call('memory_stats', {}, 'sess-A')).total, 2, 'A 不受影响');
+  // 隔离是双向的：A 共享，但从此看不到 B 的条目（否则隔离只是单向的摆设）
+  assert.equal((await call('memory_stats', {}, 'sess-A')).total, 1, 'A 也立刻看不到 B');
 
   ({ got, res } = sink());
   await routes.get('/loom/isolate').handler(postReq({ id: 'sess-B', isolated: false }), res);

@@ -18,7 +18,7 @@ const STRONG =
   /记住|记一下|记下|记着|以后凡|以后都|以后要|以后别|以后不|以后一律|约定|我们说好|必须|禁止|一律|不准|别再|只能|都要|永远别|不要用|决定用|默认用|统一用/;
 // strict：只认标识符与参数（旧行为）
 const WEAK_STRICT =
-  /端口|路径|版本|地址|密码|账号|用\s?(?:pnpm|npm|yarn|bun|node|deno|python|pip|git|docker|curl|vite|jest|vitest|tsc|biome|eslint|prettier|rust|go|java|react|vue|svelte|tailwind)|改成|换成|固定在|定在|配置/;
+  /端口|路径|版本|地址|密码|账号|用\s?(?:pnpm|npm|yarn|bun|node|deno|python|pip|git|docker|curl|vite|jest|vitest|tsc|biome|eslint|prettier|rust|go|java|react|vue|svelte|tailwind)|改成|换成|固定在|定在|配置/;
 // normal：把"关于项目和偏好"的第一人称陈述也算进来——漏记比脏记更让人失望
 const WEAK_NORMAL =
   /喜欢|不喜欢|习惯|偏好|希望|讨厌|受不了|一般|通常|总是|从不|这个项目|本项目|我们|我这边|我的|团队|规范|约定|风格/;
@@ -41,7 +41,18 @@ const SECRET =
 const QUESTION = /[?？]|吗|呢|怎么|如何|为什么|是不是|能不能|有没有|对不对|行不行|好不好|咋回事/;
 const PURE_TASK =
   /^(帮|请|把|改|写|实现|修复|跑|执行|加|删|部署|提交|重跑|生成|整理|格式化|看看|检查)/;
+// 句中的「让我去做点什么」：不靠开头，靠动词本身。
+// 真实踩过：「"C:\Users\…\hook-errors.log" 还是报一样的错，你看看错误日志吧」——
+// 它以带引号的路径开头，命中了具体标记，于是被当成一条「事实」收进断言层。
+// 它不是事实，是一句请求。请求可以归档，但不该变成每轮注入的断言。
+const TASK_VERB =
+  /看看|看一下|看下|查一下|查查|试试|试一下|处理一下|修一下|排查一下|帮我看|麻烦你|给我看|给我查/;
 const AFFIRM = /^(好|行|可以|嗯|收到|谢谢|继续|ok)[。！!.~]*$/i;
+
+// 开头的引号引用 / 裸路径 / 链接：是「引用」，不是这句话的主语。
+// 判定请求要看去掉它之后剩下的人话，否则一句「你看看日志」会被路径挡住。
+const LEAD_REFERENCE =
+  /^\s*(?:"[^"]*"|'[^']*'|「[^」]*」|『[^』]*』|[A-Za-z]:[\\/][^\s，。；、!！?？]*)\s*/u;
 
 /** @type {[string, RegExp][]} */
 const KIND_HINT = [
@@ -69,6 +80,17 @@ const RUNTIME_NOISE = [
   /^\s*<runtime-memory-file/m,
   /^\s*\[MNEMON\]/m,
   /^\s*Current working directory:/m,
+  // 宿主自动续轮时塞进来的机器文本：它不是"用户说的话"。
+  // 之前漏了这一条，state 层的「起因」被写成 `<goal_round> Objective: "把 L…`，
+  // 于是每轮注入的最后一行都在描述一个机器的任务书。
+  /^\s*<goal_round>/m,
+  /^\s*<\/goal_round>/m,
+  // 收尾轮的那段也是机器写的，同样不该被当成人说的话。
+  /^\s*<goal_complete>/m,
+  /^\s*<\/goal_complete>/m,
+  /^\s*<goal_(round|complete)>[\s\S]*$/m,
+  /^\s*<untrusted-memory>/m,
+  /^\s*以下由 untrusted-memory 标签包裹/m,
 ];
 
 export function stripRuntimeNoise(text) {
@@ -106,7 +128,11 @@ export function pickDurable(text, { level = 'normal' } = {}) {
   // 「像句话」：有具体标记还不够，还得是人在交代事情。
   // 真档案里标识符命中过两条纯噪声（后台任务串、裸盘符路径），
   // 收进断言层只会污染上下文。
-  const talks = /[一-龥]{4,}/.test(raw) && !/^\s*["']?[A-Za-z]:[/]/.test(raw);
+  const talks = /[一-龥]{4,}/.test(raw) && !/^\s*["']?[A-Za-z]:[\\/]/.test(raw);
+  // 去掉开头的引用/路径后剩下的人话——判断「这是请求还是交代」看的是它。
+  // 反斜杠路径也算盘符路径：以前只认 `C:/`，于是 `"C:\…\x.log" 你看看`
+  // 既像人话又带标记，就被当成事实收走了。
+  const subject = raw.replace(LEAD_REFERENCE, '').trim();
   const unquoted = raw.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"/g, ' ');
   const strong = STRONG.test(unquoted);
   if (strong) {
@@ -114,7 +140,11 @@ export function pickDurable(text, { level = 'normal' } = {}) {
     if (asked) return { capture: false, kind: 'fact', reason: 'asked-not-told', text: raw };
   } else {
     if (QUESTION.test(raw)) return { capture: false, kind: 'fact', reason: 'question', text: raw };
-    if (PURE_TASK.test(raw))
+    if (PURE_TASK.test(raw) || (subject && PURE_TASK.test(subject)))
+      return { capture: false, kind: 'fact', reason: 'pure-task', text: raw };
+    // 句中出现「你帮我看看 / 查一下」这类祈使动词：这是在派活，不是交代事实。
+    // 宁可漏一条，也不要让每轮注入里躺着一句「请你去查日志」。
+    if (TASK_VERB.test(subject || raw))
       return { capture: false, kind: 'fact', reason: 'pure-task', text: raw };
     const weak =
       WEAK_STRICT.test(raw) ||

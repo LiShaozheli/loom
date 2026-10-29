@@ -87,10 +87,16 @@ export function ingest(input) {
     // 未来时间 = 到期自动失效；null = 一直有效。
     // 一条「现在有几条记忆」的读数三天后就是假话，必须能自己过期。
     validUntil: input.validUntil ?? null,
-    salience: 1,
+    // 沉淀池里的候选故事从 0.4 起：爬到 1 才算"这件事反复出现过"，才进注入
+    salience: input.salience ?? 1,
     useCount: 0,
     cold: false,
     sessionId: input.sessionId ?? null,
+    // 口语线索：以后可能怎么被问起（"上次那首歌"、"不是语音的不认"）。
+    // 它只进检索索引，不进注入正文——注入要短，回想要宽。
+    // 自动的那份不在这里产生：它来自「你问它的原话」（memory_recall 时学），
+    // 从正文里抽是无效功——body 本来就在索引里。
+    hints: input.hints ?? null,
   };
   ledger.put(claim);
 

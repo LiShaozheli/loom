@@ -248,7 +248,18 @@ export function unigrams(text) {
 export function makeTitle(aiw, { max = 16 } = {}) {
   const body = stripTail(String(aiw ?? '')).trim();
   if (!body) return '';
-  const cut = body.split(/[；;，,。.、!！?？]/)[0].trim();
-  const base = cut.length >= 4 ? cut : body;
+  // 开头那段引号/裸路径是「引用」，不是这句话的主题。
+  // 真实踩过：一条记忆的标题是 `"C:\Users\11`——整句以带引号的路径开头，
+  // 又在路径里的「.」处被切断，于是标题成了一截谁也看不懂的路径碎片。
+  // 标题要落在人话那一句上；路径留在正文里。
+  const lead = body
+    .replace(
+      /^\s*(?:"[^"]*"|'[^']*'|「[^」]*」|『[^』]*』|[A-Za-z]:[\\/][^\s，。；、!！?？]*|(?:https?:\/\/|www\.)[^\s，。；、!！?？]*)\s*/u,
+      ''
+    )
+    .trim();
+  const subject = lead || body;
+  const cut = subject.split(/[；;，,。、!！?？]/)[0].trim();
+  const base = cut.length >= 4 ? cut : subject;
   return [...base].slice(0, max).join('');
 }

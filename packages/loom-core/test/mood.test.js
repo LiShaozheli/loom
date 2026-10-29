@@ -24,12 +24,31 @@ test('读得出情绪，也读得出强度', () => {
   assert.ok(hot.level > mild.level, '多处命中、多个感叹号应该判得更强');
 });
 
+test('问我的状态、给条件的句子不算情绪', () => {
+  // 真实现场：这句被读成"偏失望"，于是每轮都带着一个不存在的委屈回话。
+  assert.equal(readMood('你满意了吗？不满意就继续改嘛'), null);
+  assert.equal(readMood('不满意就继续改'), null, '条件句不是生气');
+  // 真不满还是要读得出来
+  assert.equal(readMood('我不满意，这块还是不行！')?.mood, '失望');
+});
+
 test('状态那一行带起因，且开头固定，模型能分清这不是事实', () => {
   const s = formatState({ mood: '烦躁', level: 2 }, '无语了，面板又报 403，刷新也没用');
   assert.ok(s.startsWith('最近状态'));
   assert.match(s, /烦躁/);
   assert.match(s, /面板又报 403/, '起因要留，否则只剩「用户不爽」这种没法用的信息');
   assert.ok(formatState({ mood: '满意', level: 1 }, '').startsWith('最近状态'));
+});
+
+test('机器文本不能当情绪的起因', () => {
+  const s = formatState(
+    { mood: '满意', level: 1 },
+    '<goal_complete> Objective: "把 LOOM 记忆模块继续改到我自己能说满意为止"'
+  );
+  assert.ok(s.startsWith('最近状态'));
+  assert.equal(s.includes('<goal'), false, '标签不能进状态行');
+  assert.equal(s.includes('Objective'), false, '任务书不是起因');
+  assert.equal(s, '最近状态：略有满意', '剥干净了就只报情绪，别硬凑起因');
 });
 
 test('状态单独一行，不混进事实里', () => {

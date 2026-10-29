@@ -17,6 +17,12 @@ const DAY = 86_400_000;
 export const HALF_LIFE = {
   rule: Infinity,
   pref: Infinity,
+  // 共同经历不衰减：它不会因为三个月没提就变成假话。
+  // 条数靠注入的 maxStories 与 salience 控，不靠淡化。
+  story: Infinity,
+  // 环境类（依赖、端口、路径、哪条命令不能跑）也一样：它们不会因为久没提就变假，
+  // 变了是"改配置"这件事，得靠新条目顶掉旧的，不靠淡化。
+  env: Infinity,
   decision: 365,
   fact: 180,
   relation: 120,

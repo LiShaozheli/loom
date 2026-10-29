@@ -97,7 +97,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
  * 一旦要做改默认值、拆表、重建索引，探测就写不出正确的顺序了；
  * 而且它没有记录——没人知道这份库停在哪个版本，只能靠猜。
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /**
  * 迁移按 version 升序执行，每一步是原子的：失败就整体回滚，
@@ -120,6 +120,17 @@ const MIGRATIONS = [
         .some((c) => c.name === 'session_id');
       if (!has) db.exec('ALTER TABLE claim ADD COLUMN session_id TEXT');
       db.exec('CREATE INDEX IF NOT EXISTS idx_claim_session ON claim(session_id)');
+    },
+  },
+  {
+    version: 3,
+    name: 'claim 记口语线索（用你的说法也找得到）',
+    up: (db) => {
+      const has = db
+        .prepare("SELECT name FROM pragma_table_info('claim')")
+        .all()
+        .some((c) => c.name === 'hints');
+      if (!has) db.exec('ALTER TABLE claim ADD COLUMN hints TEXT');
     },
   },
 ];
@@ -190,11 +201,11 @@ export class SqliteLedger {
     if (existing) return existing;
 
     // 原文也进索引：AI文 会压掉「报」「说」这类词，只索引压缩文本会漏掉自然问法
-    const bg = bigrams(`${claim.aiw} ${claim.title} ${claim.body ?? ''}`);
+    const bg = bigrams(`${claim.aiw} ${claim.title} ${claim.body ?? ''} ${claim.hints ?? ''}`);
     this.db
       .prepare(
-        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,valid_to,salience,use_count,cold,session_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,valid_to,salience,use_count,cold,session_id,hints)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         claim.id,
@@ -212,7 +223,8 @@ export class SqliteLedger {
         claim.salience ?? 1,
         claim.useCount ?? 0,
         claim.cold ? 1 : 0,
-        claim.sessionId ?? null
+        claim.sessionId ?? null,
+        claim.hints ?? null
       );
     const rowid = this.db.prepare('SELECT rowid FROM claim WHERE id = ?').get(claim.id).rowid;
     this.db
@@ -246,6 +258,7 @@ export class SqliteLedger {
       lastUsedAt: row.last_used_at ?? undefined,
       cold: !!row.cold,
       sessionId: row.session_id ?? null,
+      hints: row.hints ?? null,
     };
   }
 
@@ -266,6 +279,13 @@ export class SqliteLedger {
     if (opts.session) {
       where.push('(session_id IS NULL OR session_id = ?)');
       args.push(opts.session);
+    }
+    // 共享视角（没传 session）也要把独立会话的账挡在外面：
+    // 否则「群里的记忆留在群里」只是半个隔离——群写了什么，私聊照样读得到。
+    if (Array.isArray(opts.excludeSessions) && opts.excludeSessions.length) {
+      const marks = opts.excludeSessions.map(() => '?').join(',');
+      where.push(`(session_id IS NULL OR session_id NOT IN (${marks}))`);
+      args.push(...opts.excludeSessions);
     }
     const rows = this.db.prepare(`SELECT * FROM claim WHERE ${where.join(' AND ')}`).all(...args);
     return rows.map((r) => this.#map(r));
@@ -323,9 +343,22 @@ export class SqliteLedger {
    * @param {{limit?:number, kind?:string, session?:string|null}} [opts]
    * @returns {any[]}
    */
-  search(query, { limit = 10, kind, session } = {}) {
+  search(query, { limit = 10, kind, session, excludeSessions } = {}) {
     const terms = contentBigrams(query).split(' ').filter(Boolean);
     if (!terms.length) return [];
+
+    // 三种范围落在一个地方算，免得某条返回路径漏掉隔离：
+    //   session        只留「本会话 + 全局」
+    //   excludeSessions 反向：共享视角里把某些会话的账挡掉
+    const scoped = (list) => {
+      let out = list;
+      if (session) out = out.filter((c) => !c.sessionId || c.sessionId === session);
+      if (Array.isArray(excludeSessions) && excludeSessions.length) {
+        const ban = new Set(excludeSessions.map(String));
+        out = out.filter((c) => !c.sessionId || !ban.has(String(c.sessionId)));
+      }
+      return out;
+    };
 
     // FTS5 的裸空格是 AND：用「是多少」这种问句会一条都搜不到。
     // 所以显式写成 OR，让 bm25 按命中数排序。
@@ -345,7 +378,7 @@ export class SqliteLedger {
       const rows = this.db.prepare(sql).all(...args);
       if (rows.length) {
         const mapped = rows.map((r) => this.#map(r));
-        return session ? mapped.filter((c) => !c.sessionId || c.sessionId === session) : mapped;
+        return scoped(mapped);
       }
 
       // 零命中兜底：改用单字 OR。宁可多给几条让路由去排序，也不要直接空手。
@@ -354,31 +387,75 @@ export class SqliteLedger {
       const uexpr = uni.map((t) => `"${t}"`).join(' OR ');
       const umatch = `bg:(${uexpr}) OR title:(${uexpr})`;
       const uargs = kind ? [umatch, kind, limit] : [umatch, limit];
-      return this.db
-        .prepare(sql)
-        .all(...uargs)
-        .map((r) => this.#map(r));
+      return scoped(
+        this.db
+          .prepare(sql)
+          .all(...uargs)
+          .map((r) => this.#map(r))
+      );
     } catch {
       // FTS 语法不容错：查询里带特殊字符时退化为子串匹配
-      return this.active(kind, { session })
+      return this.active(kind, { session, excludeSessions })
         .filter((c) => `${c.aiw} ${c.title}`.includes(query))
         .slice(0, limit);
     }
   }
 
-  /** 结算写回：salience / useCount / lastUsedAt / cold */
+  /**
+   * 写回线索，并重算 bg。
+   * 两处都要改，缺一个就是死索引：
+   *   ① claim.bg —— 存着的索引串本身；
+   *   ② claim_fts —— 它是 `content='claim'` 的 external content 表，
+   *      UPDATE / DELETE 它都会报 "database disk image is malformed"（实测），
+   *      只能走 FTS5 的 'delete' 指令（带着旧的列值）再插新行。
+   *      索引重建失败时退化成 'rebuild'：慢，但正确性优先。
+   */
+  setHints(id, hints) {
+    if (!hints) return false;
+    const cur = this.get(id);
+    if (!cur) return false;
+    const old = this.db
+      .prepare('SELECT rowid AS r, aiw, bg, title FROM claim WHERE id = ?')
+      .get(id);
+    if (!old) return false;
+    const bg = bigrams(`${cur.aiw} ${cur.title} ${cur.body ?? ''} ${hints}`);
+    this.db.prepare('UPDATE claim SET hints = ?, bg = ? WHERE id = ?').run(hints, bg, id);
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO claim_fts(claim_fts, rowid, aiw, bg, title) VALUES('delete', ?, ?, ?, ?)"
+        )
+        .run(old.r, old.aiw, old.bg, old.title);
+      this.db
+        .prepare('INSERT INTO claim_fts (rowid, aiw, bg, title) VALUES (?,?,?,?)')
+        .run(old.r, cur.aiw, bg, cur.title);
+    } catch {
+      try {
+        this.db.exec("INSERT INTO claim_fts(claim_fts) VALUES('rebuild')");
+      } catch (err) {
+        throw new Error(`线索写回后重建索引失败：${err.message}`);
+      }
+    }
+    return true;
+  }
+
+  /** 结算写回：salience / useCount / lastUsedAt / cold / validUntil */
   touch(id, patch) {
     const cur = this.get(id);
     if (!cur) return null;
+    // validUntil 用来把「沉淀池里的候选」转正：传 null 表示取消过期，
+    // 传数字表示重新设寿命。没传就保持原样。
+    const hasValid = 'validUntil' in patch;
     this.db
       .prepare(
-        'UPDATE claim SET salience = ?, use_count = ?, last_used_at = ?, cold = ? WHERE id = ?'
+        'UPDATE claim SET salience = ?, use_count = ?, last_used_at = ?, cold = ?, valid_to = ? WHERE id = ?'
       )
       .run(
         patch.salience ?? cur.salience,
         patch.useCount ?? cur.useCount,
         patch.lastUsedAt ?? cur.lastUsedAt ?? null,
         (patch.cold ?? cur.cold) ? 1 : 0,
+        hasValid ? (patch.validUntil ?? null) : (cur.validUntil ?? null),
         id
       );
     return this.get(id);

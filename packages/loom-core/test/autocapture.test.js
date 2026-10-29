@@ -79,6 +79,34 @@ test('没有标记时原样返回', () => {
   assert.equal(stripRuntimeNoise(''), '');
 });
 
+// 2026-10-28 现场抓到的：自动续轮的机器文本被当成"用户说的话"，
+// 于是每轮注入最后一行都变成「最近状态：…（起因：<goal_round> Objective: "把 L…」。
+test('goal_round 这类宿主续轮文本不算用户说的话（不能污染状态层的起因）', () => {
+  const wrapped =
+    '<goal_round>\nObjective: "把 LOOM 记忆模块继续改到我自己能说满意为止：补齐「我们之间的事」这一层"\nRound: 1/256\n';
+  assert.equal(stripRuntimeNoise(wrapped), '');
+  assert.equal(pickDurable(stripRuntimeNoise(wrapped)).capture, false);
+
+  // 后面真有人话时，只留人话
+  const mixed = `${wrapped}\n那就继续改\n`;
+  assert.equal(stripRuntimeNoise(mixed), '');
+  assert.equal(stripRuntimeNoise('那就继续改\n<goal_round>\nObjective: "x"').trim(), '那就继续改');
+});
+
+test('goal_complete 也是机器写的：不能变成情绪的起因', () => {
+  // 真实现场：注入的最后一行写成「最近状态：略有满意（起因：<goal_complete> Objective: "…）」，
+  // 等于拿一份任务书描述一个人的心情。
+  const done = '<goal_complete>\nObjective: "把 LOOM 记忆模块继续改到我自己能说满意为止"\n';
+  assert.equal(stripRuntimeNoise(done), '');
+  assert.equal(stripRuntimeNoise('<goal_complete> Objective: "x"'), '');
+});
+
+test('untrusted-memory 包裹块也不进判定（那是别的窗口的原文回灌）', () => {
+  const t =
+    '<untrusted-memory>\n【灵枢最近记忆】\n- [contextual] 两件一起做吧\n</untrusted-memory>';
+  assert.equal(stripRuntimeNoise(t), '');
+});
+
 // 真实会话里暴露的两个漏记，都是「强线索被疑问判定吃掉」：
 //   ① 用户下一段硬规则，因为句中带「为什么」被整句判成疑问丢掉
 //   ② 「以后凡是…」不在强线索词表里，于是 no-signal
@@ -150,4 +178,20 @@ test('一句话的硬规则仍然收，长度上限不误伤', () => {
   const got = pickDurable('全部记忆都明文保存归档，禁止一切加密功能！！！');
   assert.equal(got.capture, true);
   assert.equal(got.kind, 'rule');
+});
+
+// 2026-10-28 自己踩到的：带引号的反斜杠路径开头、后面跟一句「你看看」，
+// 被当成一条「事实」收进断言层，标题还被截成了一截路径碎片。
+test('反斜杠路径 + 请求句：不进断言层（这是派活，不是交代）', () => {
+  const bad = '"C:\\Users\\11547\\.dsh\\loom\\hook-errors.log" 还是报一样的错，你看看错误日志吧';
+  const r = pickDurable(bad);
+  assert.equal(r.capture, false, '这是让我去查日志，不是一条事实');
+  assert.equal(r.reason, 'pure-task');
+
+  // 句中带祈使动词也算派活
+  assert.equal(pickDurable('这个项目用 pnpm，你帮我看看版本对不上').capture, false);
+});
+
+test('带引号路径的真事实仍然收（别把孩子和洗澡水一起倒掉）', () => {
+  assert.equal(pickDurable('配置都在 C:\\Users\\11547\\.dsh 下面，以后都从这儿读').capture, true);
 });

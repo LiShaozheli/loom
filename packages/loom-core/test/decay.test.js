@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decayScore, decide, sweep, HALF_LIFE } from '../src/decay.js';
+import { buildHotMemory } from '../src/hot.js';
 import { SqliteLedger } from '../src/sqlite-ledger.js';
 
 const DAY = 86_400_000;
@@ -98,5 +99,51 @@ test('sweep 可按 kind 过滤', () => {
   });
   const r = sweep(db, { now, kinds: ['fact'] });
   assert.equal(r.rows.length, 0);
+  db.close();
+});
+
+test('降级后的条目不再进热注入，但仍然取得到（忘了但不丢）', () => {
+  const db = new SqliteLedger(':memory:');
+  db.put({
+    id: 'ancient',
+    kind: 'fact',
+    body: 'b',
+    aiw: '很久以前确实成立的事实。',
+    title: 't',
+    confidence: 'high',
+    source: { eventId: 'e' },
+    epochId: 'ep',
+    taint: 'none',
+    validFrom: now - 900 * DAY,
+    salience: 1,
+    cold: false,
+  });
+  db.put({
+    id: 'alive',
+    kind: 'fact',
+    body: 'b',
+    aiw: '今天还在用的断言。',
+    title: 't2',
+    confidence: 'high',
+    source: { eventId: 'e' },
+    epochId: 'ep',
+    taint: 'none',
+    validFrom: now,
+    salience: 1,
+    cold: false,
+  });
+
+  sweep(db, { now, apply: true });
+
+  const claims = db.active();
+  assert.equal(db.get('ancient').cold, true);
+
+  // 这就是本次要修的那个缺口：以前没人调 sweep，所以「很旧的事实」永远占着热注入。
+  const hot = buildHotMemory(claims, { maxBytes: 2048 });
+  assert.equal(hot.text.includes('很久以前确实成立的事实'), false, '冷条目不该再进注入');
+  assert.equal(hot.text.includes('今天还在用的断言'), true);
+
+  // 但正文没被删：主动查仍然拿得到
+  assert.equal(db.active('fact').length, 2, '只标冷，不删');
   db.close();
 });

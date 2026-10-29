@@ -76,7 +76,10 @@ export function scoreClaim(claim, route) {
   // 与任何问题的 bigram 重合都更多，于是"没有答案"的题也能蹭到分。
   // 所以拆开用：**词面重合看压缩文本**（短、稠密、噪声低），
   // **实体命中看原文**（专名与标识符是精确匹配，长的原文只会提高召回，不会提高误召）。
-  const core = `${claim.aiw ?? ''} ${claim.title ?? ''}`;
+  // 线索（hints）也进 core：它写的就是「以后可能怎么被问起」，与问题天然同构，
+  // 放进原文那边的分量里反而会被长文本稀释。只在线索里出现的词，这里必须给分，
+  // 否则会出现「FTS 找到了、打分打 0 分、于是 memory_recall 什么都不给」的假空手。
+  const core = `${claim.aiw ?? ''} ${claim.title ?? ''} ${claim.hints ?? ''}`;
   const full = `${core} ${claim.body ?? ''}`;
   const lexCore = cosineBigram(route.query ?? '', core);
   const entHits = route.entities.length

@@ -17,11 +17,22 @@ import { recall } from './vendor/recall.js';
 import { render } from './vendor/render.js';
 import { settleTurn } from './vendor/settle.js';
 import { sweep } from './vendor/decay.js';
-import { buildHotMemory, buildRelatedBlock } from './vendor/hot.js';
+import { buildHotMemory, buildRelatedBlock, buildAgedBlock, dueInDays } from './vendor/hot.js';
+import { learnHints } from './vendor/hints.js';
+import { matchesIsolatedCwd, DEFAULT_ISOLATED_DIRS } from './vendor/scope.js';
 import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
 import { pickDurable, stripRuntimeNoise } from './vendor/autocapture.js';
-import { readMood, formatState, STATE_TTL_MS } from './vendor/mood.js';
+import { findDormant } from './vendor/dormant.js';
+import { readMood, formatState, STATE_TTL_MS, buildMoodRecall } from './vendor/mood.js';
+import {
+  pickSeed,
+  pickReactionSeed,
+  sameStory,
+  SEED_TTL_MS,
+  SEED_STEP,
+  SEED_PROMOTE_AT,
+} from './vendor/seeds.js';
 import { pickQuotes } from './vendor/quotes.js';
 import { findDuplicates } from './vendor/merge.js';
 import { freshnessOf, findContradictions } from './vendor/freshness.js';
@@ -352,6 +363,11 @@ export const Config = Schema
           '热块追加式渲染：新记忆排在尾部而不是插到开头，避免每次写入都把整块往下推（前缀缓存友好）'
         )
         .default(true),
+      hotStories: Schema.number()
+        .description('「我们之间」那一块最多带几条共同经历（0 = 不注入这一段）')
+        .min(0)
+        .max(10)
+        .default(2),
       hotOrder: Schema.number()
         .description('热块的 section 顺序号：越大越靠后。越靠后，块变化时要重付的后缀越短')
         .min(1)
@@ -374,15 +390,26 @@ export const Config = Schema
       stateLayer: Schema.boolean()
         .description('状态层：只记「这段时间整体什么状态」，48 小时失效，不进断言池')
         .default(true),
+      seedStories: Schema.boolean()
+        .description('故事沉淀池：回顾型的话先记成候选，被再提起才进「我们之间」')
+        .default(true),
       memoryScope: Schema.union([Schema.const('shared'), Schema.const('session')])
         .description('默认范围：shared 所有会话共享；session 每个会话只看自己写的 + 公共条目')
         .default('shared'),
       isolatedSessions: Schema.array(Schema.string())
         .description('单独特定的独立记忆会话 id；列在这里的会话只召回自己写的 + 公共条目')
         .default([]),
+      isolatedCwdNames: Schema.array(Schema.string())
+        .description(
+          '按工作目录名隔离：目录名以这些前缀开头的会话只记自己的账（默认「群_」——一个群一个目录，群是会长出来的，名单追不上）'
+        )
+        .default([...DEFAULT_ISOLATED_DIRS]),
       autoCaptureLevel: Schema.union([Schema.const('normal'), Schema.const('strict')])
         .description('normal 连偏好与项目陈述一起记；strict 只认标识符与参数')
         .default('normal'),
+      learnHints: Schema.boolean()
+        .description('把「你问起它的那句话」记成线索：下次换个说法问，也找得到')
+        .default(true),
       epochDays: Schema.number()
         .description('L0 时间片长度（天）；删除权的最小单位')
         .min(1)
@@ -391,6 +418,54 @@ export const Config = Schema
       render: Schema.union([Schema.const('legend'), Schema.const('plain'), Schema.const('xml')])
         .description('取回结果的渲染策略')
         .default('legend'),
+      decay: Schema.boolean()
+        .description('遗忘调度：开机扫一次、之后按间隔再扫，把久不用的条目降级（只标冷，不删正文）')
+        .default(true),
+      decayEveryHours: Schema.number()
+        .description('遗忘调度间隔（小时）')
+        .min(1)
+        .max(72)
+        .default(6),
+      agedNudge: Schema.boolean()
+        .description('「该想起的」：把放了几天的未完成事项 / 结论 / 流程顺手提一句')
+        .default(true),
+      dueNudge: Schema.boolean()
+        .description(
+          '「到点了」：AI文 里写了截止日的未完成事项，到期前一天提一句（与 agedNudge 独立）'
+        )
+        .default(true),
+      dueLeadDays: Schema.number()
+        .description('提前几天提醒到期（1 = 只在到期前一天提醒）')
+        .min(0)
+        .max(30)
+        .default(1),
+      overdue: Schema.number()
+        .description(
+          '过期超过这么多天的就不再念叨（0 = 过了当天就闭嘴）：说错的过期提醒比不提醒更伤信用'
+        )
+        .min(0)
+        .max(365)
+        .default(7),
+      agedNudgeDays: Schema.number()
+        .description('「该想起的」的年龄门槛（天）：低于这个天数的不提。0 = 什么都提，只用来验收')
+        .min(0)
+        .max(60)
+        .default(2),
+      agedNudgeBytes: Schema.number()
+        .description('「该想起的」那一块的字节上限')
+        .min(0)
+        .max(1024)
+        .default(240),
+      moodNudge: Schema.boolean()
+        .description(
+          '「上次类似的事」：你说累/烦/难过时，把主题对得上的那一条旧事挑出来（只给材料，不替你开口）'
+        )
+        .default(true),
+      moodMaxAgeDays: Schema.number()
+        .description('「上次类似的事」最多翻多久以前的（天）')
+        .min(1)
+        .max(3650)
+        .default(365),
     })
   : undefined;
 
@@ -406,7 +481,30 @@ const PROTOCOL = [
   '- 问到过去的事（上次 / 之前 / 我们说 / 当时）→ 先 memory_recall 再回答，不要凭印象。',
   '- 回答里用到记忆时，在末尾标 [#id]；事后可用 memory_settle 结算。',
   '- 不确定有没有记过 → 先 memory_outline 看目录。',
+  '- 一起经历过、留着有用的事（不是事实也不是规则）→ kind:story，它会进「我们之间」那一段；有截止日期就传 deadline，否则时间针不会响。',
+  '- 这台机器/这个仓库的固定条件（依赖管理器、禁用命令、端口、关键路径）→ kind:env：注入时只留一行标题，细节靠 recall 取，别让它每轮占事实的名额。',
+  '- 活着的事把日期写进正文（「截止 2026-11-01」）：到期那天系统自己会提，不用另设提醒。别写在尾部 `@` 那个位置——那是时间戳，会被从正文里剥掉，日期就看不见了。',
+  '- 怀疑注入里有重复、过期或者孤证 → 调 memory_selfcheck 看一眼，别靠猜。',
+  '- 线索（hints）不用自己填：你下次换个说法问起它，系统会把那句问法记成线索；手填了就优先用你的。',
+  '- 注入里出现「## 上次类似的事」时，那只是给你判断的材料，不是你该照念的台词：觉得不合适就当没看见。',
 ].join('\n');
+
+/** 只认 2026-11-01 这种写法：猜「下个月」「周五」猜错的代价比漏提醒高 */
+const DEADLINE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const ANY_DATE = /\b\d{4}-\d{2}-\d{2}\b/;
+
+/**
+ * 把 deadline 参数拼进 AI文。
+ * 为什么要拼进正文：时间针是从 AI文 里读日期的，工具参数本身不会活在注入里；
+ * 日期只存在参数里，就等于只在写的那一刻知道。
+ */
+export const appendDeadline = (line, deadline) => {
+  const base = String(line ?? '').trim();
+  const d = String(deadline ?? '').trim();
+  // 已经自己写了日期就别再拼一个：同一条里两个截止日，读的人会以为是两件事
+  if (!DEADLINE_ONLY.test(d) || ANY_DATE.test(base)) return base;
+  return `${base.replace(/[。.\s]+$/, '')}（截止 ${d}）`;
+};
 
 /** @param {any} ctx @param {import('./vendor/settings.js').LoomConfig} config */
 export function apply(ctx, config = {}) {
@@ -418,19 +516,64 @@ export function apply(ctx, config = {}) {
   const hotRelatedBytes = Number(config.hotRelatedBytes ?? 600);
   const hotAppendOnly = config.hotAppendOnly !== false;
   const hotOrder = Number(config.hotOrder ?? 95);
+  // 「我们之间」带几条：0 就是彻底关掉这一段
+  const hotStories = Math.max(0, Number(config.hotStories ?? 2));
+  // 遗忘调度与「到点想起」：这两件以前都没有执行者——decay.js 写好了 sweep()，
+  // 但只有 memory_decay 工具手动调用；没有行动项的条目则谁也不会提。
+  const decayOn = config.decay !== false;
+  const decayEveryMs = Math.max(1, Number(config.decayEveryHours ?? 6)) * 3_600_000;
+  const agedNudgeOn = config.agedNudge !== false;
+  const agedNudgeDays = Math.max(0, Number(config.agedNudgeDays ?? 2));
+  const agedNudgeBytes = Math.max(0, Number(config.agedNudgeBytes ?? 240));
+  const dueNudgeOn = config.dueNudge !== false;
+  const dueLeadDays = Math.max(0, Number(config.dueLeadDays ?? 1));
+  const overdueDays = Math.max(0, Number(config.overdue ?? 7));
+  // 「上次类似的事」：你说累/烦/难过时，去翻一条主题对得上的旧事。
+  // 只给材料不生成台词——规则写的开场白误提一次，信任就没了。
+  const moodNudgeOn = config.moodNudge !== false;
+  const moodMaxAgeDays = Math.max(1, Number(config.moodMaxAgeDays ?? 365));
   const autoCaptureLevel = config.autoCaptureLevel === 'strict' ? 'strict' : 'normal';
+  // 学到线索之后再学的开关：默认开
+  const learnHintsOn = config.learnHints !== false;
   // 谁能看到谁的记忆：
   //   memoryScope=session      默认就把每个会话隔开（老开关，保留）
   //   isolatedSessions=[...]   只隔开名单里的会话，其余共享（面板上那个下拉框选的就是它）
-  // 两种同时存在时取并集：名单内的会话一定独立。
+  //   isolatedCwdNames=[...]   目录名以此开头的会话也算独立（QQ 的「一个群一个目录」走这条，
+  //                            因为群是会长出来的，靠 id 名单永远追不上）
+  // 三种同时存在时取并集：命中任一条件就独立。
   const isolateAll = config.memoryScope === 'session';
   const isolatedSet = new Set(
     (Array.isArray(config.isolatedSessions) ? config.isolatedSessions : [])
       .map(String)
       .filter(Boolean)
   );
-  const isIsolated = (sid) => !!sid && (isolateAll || isolatedSet.has(String(sid)));
-  const scopeFilter = (sid) => (isIsolated(sid) ? { session: sid } : {});
+  const isolatedCwdNames = (
+    Array.isArray(config.isolatedCwdNames) ? config.isolatedCwdNames : DEFAULT_ISOLATED_DIRS
+  )
+    .map((p) => String(p ?? '').trim())
+    .filter(Boolean);
+  // sid → 工作目录。宿主没给 sessionQuery 时这张表是空的，那就退回只看名单，不会误判。
+  const cwdBySession = new Map();
+  const cwdIsIsolated = (sid) => {
+    const cwd = cwdBySession.get(String(sid));
+    return cwd ? matchesIsolatedCwd(cwd, isolatedCwdNames) : false;
+  };
+  const isIsolated = (sid) =>
+    !!sid && (isolateAll || isolatedSet.has(String(sid)) || cwdIsIsolated(sid));
+  // 共享视角要显式「排除谁」：隔离只做一半的话，群里的账私聊照样读得到。
+  const isolatedIds = () => {
+    const out = new Set(isolatedSet);
+    for (const [id, cwd] of cwdBySession) {
+      if (matchesIsolatedCwd(cwd, isolatedCwdNames)) out.add(String(id));
+    }
+    return [...out];
+  };
+  const scopeFilter = (sid) => {
+    if (isIsolated(sid)) return { session: sid };
+    if (isolateAll) return {};
+    const ban = isolatedIds();
+    return ban.length ? { excludeSessions: ban } : {};
+  };
   const dbPath =
     config.dbPath && config.dbPath.trim()
       ? config.dbPath
@@ -471,6 +614,42 @@ export function apply(ctx, config = {}) {
   };
   SHARED.log = hookLog;
 
+  // ---- 会话工作目录表（谁该单独记账）----
+  // 宿主的 sessionQuery 能给出每个会话的 cwd；拿不到就空着，只按 isolatedSessions 名单判，
+  // 宁可少隔离一个，也不误把正常会话隔开——误隔离的后果是「我明明跟你说过」那种背叛。
+  const refreshCwds = async () => {
+    try {
+      const sq = typeof ctx.get === 'function' ? ctx.get('sessionQuery') : undefined;
+      if (!sq?.listSessions || typeof sq.listSessions !== 'function') return 0;
+      const records = (await sq.listSessions()) || [];
+      let n = 0;
+      for (const r of records) {
+        const id = r?.header?.id;
+        if (!id) continue;
+        cwdBySession.set(String(id), String(r.header.cwd ?? ''));
+        n += 1;
+      }
+      return n;
+    } catch (err) {
+      hookLog(err, 'refreshCwds failed');
+      return 0;
+    }
+  };
+  const cwdTimer = setTimeout(() => refreshCwds(), 2500);
+  if (typeof cwdTimer?.unref === 'function') cwdTimer.unref();
+  const cwdInterval = setInterval(() => refreshCwds(), 5 * 60 * 1000);
+  if (typeof cwdInterval?.unref === 'function') cwdInterval.unref();
+  try {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => {
+        clearTimeout(cwdTimer);
+        clearInterval(cwdInterval);
+      });
+    }
+  } catch {
+    /* 没有 effect 就靠 unref，进程退出自然停 */
+  }
+
   // 一个库路径只留一个打开的连接。
   // 起因是一个真实事故：改任何设置都会让宿主机重载这个插件——旧实例 dispose 时把库关了，
   // 而挂在各 agent 上的热记忆 section（生命周期跟着 agent，不跟着插件）还握着旧连接，
@@ -478,6 +657,41 @@ export function apply(ctx, config = {}) {
   // 引用计数解决它：新实例拿到的是同一个连接，旧闭包读到的也是活的。
   const conn = acquireLedger(dbPath);
   const ledger = conn.ledger;
+
+  // ---- 遗忘调度 ----
+  // sweep() 之前只由 memory_decay 工具手动触发：文档里写着三档降级，
+  // 实际上一辈子没人调，「过期」只存在于 README 里。存量条目于是永远留在
+  // 热注入里，直到人肉发现「这条早就不成立了」。
+  // 现在开机扫一次、之后每小时级再扫：只标 cold，不删正文、不删来源，
+  // 热注入里被过滤掉，memory_recall 仍能取到——忘了但不丢。
+  let lastDecay = null;
+  const runDecay = (why) => {
+    if (!decayOn) return null;
+    try {
+      const r = sweep(ledger, { apply: true });
+      const counts = r.counts ?? {};
+      const cold = Object.entries(counts)
+        .filter(([k]) => k !== 'keep')
+        .reduce((n, [, v]) => n + Number(v ?? 0), 0);
+      lastDecay = { at: Date.now(), why, counts, cold };
+      if (cold) hookLog(null, `decay ${why} cold=${cold} ${JSON.stringify(counts)}`);
+      return lastDecay;
+    } catch (err) {
+      hookLog(err, 'decay failed');
+      return null;
+    }
+  };
+  runDecay('boot');
+  if (decayOn) {
+    try {
+      const timer = setInterval(() => runDecay('timer'), decayEveryMs);
+      // 别让一个记忆插件的定时器把进程钉住不退出
+      timer.unref?.();
+      if (typeof ctx.effect === 'function') ctx.effect(() => () => clearInterval(timer));
+    } catch (err) {
+      hookLog(err, 'decay timer failed');
+    }
+  }
 
   // L0：编年层。每次写入都追加到哈希链，账本可从链重建、可验未篡改。
   const chronicle = new Chronicle(path.join(path.dirname(dbPath), 'chronicle'));
@@ -557,16 +771,100 @@ ${lines.join(String.fromCharCode(10))}`;
     const base = buildHotMemory(claims, {
       maxBytes: hotBytes,
       appendOnly: hotAppendOnly,
+      maxStories: hotStories,
     });
-    const rel = relatedFor(sid, claims, base.text);
-    if (!rel) return base;
+    // 三块拼起来：一直在场的 + 到点该想起的 + 你刚提所以想得起的。
+    // 中间那块按年龄挑，跟这一轮说了什么无关——正是"没人提也想起来"的来源。
+    const parts = [base.text].filter(Boolean);
+    let bytes = base.bytes;
+    let aged = 0;
+    let due = 0;
+    if (agedNudgeOn || dueNudgeOn) {
+      const blk = buildAgedBlock(claims, {
+        now: Date.now(),
+        maxBytes: agedNudgeBytes,
+        minDays: agedNudgeDays,
+        leadDays: dueLeadDays,
+        overdueDays,
+        due: dueNudgeOn,
+        aged: agedNudgeOn,
+        // 热记忆里已经念过的那句不要再提一遍（第一次验收时同一句出现两次）。
+        // 注意：这只影响「按年龄捞回来的」，到期提醒照样提。
+        excludeText: base.text,
+      });
+      if (blk.count) {
+        due = blk.due ?? 0;
+        aged = blk.count - due;
+        // 到期的那句已经在下面带着日期强调过了，被动列表里就别再平铺一遍：
+        // 两行说的是同一件事，读的人只会觉得这块在凑字数。
+        const items = blk.dueItems ?? [];
+        if (items.length) {
+          const lines = String(base.text).split('\n');
+          let removed = 0;
+          const kept = lines.filter((l) => {
+            const hit = items.find((it) => l.includes(it.aiw));
+            if (hit) removed++;
+            return !hit;
+          });
+          if (removed) {
+            const text = kept.join('\n').trim();
+            base.text = text;
+            base.bytes = Buffer.byteLength(text, 'utf8');
+            bytes = base.bytes;
+            if (text) parts[0] = text;
+            else parts.length = 0;
+            // 计数跟着一起改：摘掉了一条还报原来的数，等于账本自己撒谎。
+            // 注意 kind 和计数桶不是一套名字：open / decision / proc 都归在 fact 桶里。
+            if (base.counts) {
+              for (const it of items) {
+                const bucket = ['rule', 'pref', 'story'].includes(it.kind) ? it.kind : 'fact';
+                if (typeof base.counts[bucket] === 'number' && base.counts[bucket] > 0) {
+                  base.counts[bucket] -= 1;
+                }
+              }
+            }
+          }
+        }
+        parts.push(blk.text);
+        bytes += blk.bytes;
+      }
+    }
+    // 情绪触发的定向回想：你这句话里带着累/烦/难过，就去翻一条主题对得上的旧事。
+    // 它跟着"你刚说的这句话"变，所以放在动态块里，不占固定的热记忆字节。
+    let mood = null;
+    if (moodNudgeOn) {
+      try {
+        const said = SHARED.lastUser?.get(sid ?? null) ?? '';
+        if (said) {
+          const blk = buildMoodRecall(claims, {
+            text: said,
+            maxAgeDays: moodMaxAgeDays,
+            maxChars: 60,
+          });
+          if (blk.count && !base.text.includes(blk.text)) {
+            parts.push(blk.text);
+            bytes += blk.bytes;
+            mood = blk.mood;
+          }
+        }
+      } catch (err) {
+        hookLog(err, 'mood recall failed');
+      }
+    }
+    const rel = relatedFor(sid, claims, parts.join('\n\n'));
+    if (rel) {
+      parts.push(rel.text);
+      bytes += rel.bytes;
+    }
+    if (!aged && !due && !rel && !mood) return base;
     return {
       ...base,
-      text: `${base.text}
-
-${rel.text}`,
-      bytes: base.bytes + rel.bytes,
-      related: rel.count,
+      text: parts.join('\n\n'),
+      bytes,
+      ...(aged ? { aged } : {}),
+      ...(due ? { due } : {}),
+      ...(rel ? { related: rel.count } : {}),
+      ...(mood ? { mood } : {}),
     };
   };
   const hotNow = () => hotFor(null);
@@ -617,6 +915,11 @@ ${rel.text}`,
           try {
             const sid = agent?.id;
             if (!sid) return;
+            // 能直接读到工作目录就先记下（省一次 listSessions）；读不到就异步补一次。
+            // 新起的群会话可能第一轮还看得见全库，下一轮就正了——比误隔离安全。
+            const directCwd = agent?.cwd ?? agent?.session?.cwd ?? agent?.ctx?.cwd;
+            if (directCwd) cwdBySession.set(String(sid), String(directCwd));
+            else void refreshCwds();
             const resolveSp = (from) => {
               let got;
               try {
@@ -724,6 +1027,10 @@ ${rel.text}`,
     });
     let claimId = null;
     if (r.ok) {
+      // 没有会话 id 就等于「全局条目」：过滤条件是 session_id 为空 或 等于本会话，
+      // 所以这条会出现在每个窗口的注入里。以前它悄悄发生，只能靠人发现
+      // 「怎么别的窗口的记忆跑来了」。现在至少留一笔可查。
+      if (!sessionId) hookLog(null, `capture-global ${kind} ${doc.id}`);
       claimId = r.claim.id;
       epoch = chronicle.currentEpoch({ everyDays: epochDays });
       chronicle.append(epoch, { claimId, kind, aiw: r.claim.aiw, at: Date.now() });
@@ -751,7 +1058,7 @@ ${rel.text}`,
       kind: 'state',
       epochId: 'ep-live',
       ledger,
-      title: '状态',
+      title: `状态·${signal.mood}`,
       source: { eventId: sessionId ? `#会话:${String(sessionId).slice(0, 8)}` : '#对话' },
       sessionId: sessionId ?? null,
       validUntil: Date.now() + STATE_TTL_MS,
@@ -856,6 +1163,14 @@ ${rel.text}`,
             try {
               // 先剥掉宿主塞进来的运行时上下文，否则只会看到"一坨多行长文"
               const human = stripRuntimeNoise(body);
+              // 沉淀池先跑：一句"上次你唱歌给我听"是共同经历，不该再被记成一条事实。
+              // 两边都写就成了同一件事的两份档案，日后一处过时、一处没过时，最难收拾。
+              let seeded = null;
+              if (config.seedStories !== false) {
+                seeded = seedStories(human, session?.id);
+                if (seeded) hookLog(null, seeded);
+              }
+              if (seeded) return;
               const pick = pickDurable(human, { level: autoCaptureLevel });
               if (pick.capture) {
                 const saved = saveCaptured(pick.text, pick.kind, session?.id);
@@ -874,6 +1189,59 @@ ${rel.text}`,
     hookLog(err);
   }
 
+  // ---- 故事沉淀池：先记下来，被再提起才转正 ----
+  // 不问「这件要不要记住」：问一句就把自然的事变成了命令，还打断人。
+  // 也不一见就写：「我们之间」要是每句闲聊都进，那一栏就不叫"我们"了。
+  // 池子上限：超了就先退最老的候选。池子只是个等候室，不该无限长——
+  // 长到装不下的那天，"记得住"就变成了"存得满"。
+  const MAX_SEEDS = 40;
+  const capSeeds = (sessionId) => {
+    const cands = ledger
+      .active('story')
+      .filter((c) => Number(c.salience ?? 1) < 1 && (c.sessionId ?? null) === (sessionId ?? null))
+      .sort((a, b) => Number(a.validFrom ?? 0) - Number(b.validFrom ?? 0));
+    while (cands.length > MAX_SEEDS) {
+      const old = cands.shift();
+      if (old) ledger.supersede(old.id, null, '沉淀池满了，最老的先退场');
+    }
+  };
+
+  const seedStories = (human, sessionId) => {
+    const pool = ledger
+      .active('story')
+      .filter((c) => Number(c.salience ?? 1) < 1 && (c.sessionId ?? null) === (sessionId ?? null));
+    const hit = pool.find((c) => sameStory(human, c.aiw));
+    if (hit) {
+      const next = Number((Number(hit.salience ?? 0.4) + SEED_STEP).toFixed(3));
+      if (next >= SEED_PROMOTE_AT) {
+        // 转正：取消 90 天寿命，进「我们之间」。行还是同一行，不改正文——
+        // 改一个字就等于把"当时说的话"换了，那才是真的编。
+        ledger.touch(hit.id, { salience: 1, validUntil: null });
+        return `seed-promote ${hit.id.slice(0, 8)}`;
+      }
+      ledger.touch(hit.id, { salience: next });
+      return `seed-touch ${hit.id.slice(0, 8)} ${next}`;
+    }
+    // 两种收法：回顾型（"上次…"）与反应型（"唉"/"不错"这类有分量的短话）。
+    // 反应型更容易收错，但同样要等被再提起才转正，错的代价只是一行池子。
+    const cand = pickSeed(human) ?? pickReactionSeed(human);
+    if (!cand) return null;
+    const r = ingest({
+      line: cand.text,
+      body: String(human ?? '').slice(0, 200),
+      kind: 'story',
+      epochId: 'ep-live',
+      ledger,
+      title: makeTitle(cand.text),
+      source: { eventId: '#沉淀' },
+      sessionId: sessionId ?? null,
+      salience: 0.4,
+      validUntil: Date.now() + SEED_TTL_MS,
+    });
+    if (r.ok) capSeeds(sessionId);
+    return r.ok ? `seed-new ${r.claim.id.slice(0, 8)}` : null;
+  };
+
   // ---- 写 ----
   ctx.tools.register({
     name: 'memory_write',
@@ -885,28 +1253,40 @@ ${rel.text}`,
       properties: {
         line: { type: 'string', description: 'AI文 正文，可选 @时间 #来源 置信 尾部' },
         body: { type: 'string', description: '白话正文，用于审计（可省略）' },
-        kind: { type: 'string', description: 'fact/pref/rule/proc/relation/decision/open' },
+        kind: {
+          type: 'string',
+          description: 'fact/pref/rule/proc/relation/decision/open/story/env',
+        },
         original: { type: 'string', description: '原文，用于保真校验' },
+        deadline: {
+          type: 'string',
+          description: '可选：截止日期 YYYY-MM-DD。会被拼进 AI文，「该想起的」才会在到期前提醒',
+        },
+        hints: {
+          type: 'string',
+          description:
+            '可选：口语线索，用「以后可能怎么被问起」的说法写，｜分隔（如「上次那首歌｜不是语音的不认」）。只进检索索引，不进注入正文',
+        },
       },
       required: ['line'],
     },
     output: OUT,
     async execute(args, exec = {}) {
+      const line = appendDeadline(args.line, args.deadline);
       const r = ingest({
-        line: args.line,
-        body: args.body ?? args.original ?? args.line,
+        line,
+        body: args.body ?? args.original ?? line,
         kind: args.kind ?? 'fact',
         epochId: 'ep-live',
         ledger,
         original: args.original,
-        title: makeTitle(args.line),
+        title: makeTitle(line),
         // 没写 #来源 时默认记成「会话」：工具调用天然来自当前对话，
         // 让使用者为了过校验去编一个来源，是把结构信息推给人填。
-        source: { eventId: parseTail(args.line)?.source ?? '#会话' },
+        source: { eventId: parseTail(line)?.source ?? '#会话' },
         sessionId: exec?.agent?.id ?? null,
-        ...(freshnessOf(args.line).snapshot
-          ? { validUntil: Date.now() + freshnessOf(args.line).ttlMs }
-          : {}),
+        hints: args.hints ?? null,
+        ...(freshnessOf(line).snapshot ? { validUntil: Date.now() + freshnessOf(line).ttlMs } : {}),
       });
       if (r.ok) {
         epoch = chronicle.currentEpoch({ everyDays: epochDays });
@@ -925,6 +1305,92 @@ ${rel.text}`,
         id: r.claim?.id ?? null,
         missing: r.gate.missing ?? [],
         issues: r.gate.issues.map((i) => i.code),
+      };
+    },
+  });
+
+  // 改写旧记忆：新的一条顶掉旧的。
+  // 为什么需要它：absorb() 只在措辞足够像时才会判成「重复」并 supersede；而「这条说错了」
+  // 「我改主意了」往往换了说法，词面相似度不够 → 旧条目留在池子里，新条目并排加进来，
+  // 于是注入里同时躺着互相矛盾的两句，而且条数还多一条。这个坑今天真实发生过一次。
+  ctx.tools.register({
+    name: 'memory_supersede',
+    description:
+      '改写一条旧记忆：写一条新的，并让旧的失效（旧条目留档，标 valid_to 与 superseded_by，不删正文）。' +
+      'of 给旧条目的 id（可只给前 8 位）或标题/正文片段。用于「这条说错了」「我改主意了」——' +
+      '和 memory_forget 的区别是忘掉没有下文，改写有下文。',
+    parameters: {
+      type: 'object',
+      properties: {
+        of: { type: 'string', description: '旧条目：id（可前 8 位）或标题/正文片段' },
+        line: { type: 'string', description: '新的 AI文 正文' },
+        body: { type: 'string', description: '白话正文，用于审计（可省略）' },
+        kind: { type: 'string', description: '类型，省略则沿用旧条目的' },
+        reason: { type: 'string', description: '为什么改（会记进 supersede_log）' },
+      },
+      required: ['of', 'line'],
+    },
+    output: OUT,
+    async execute(args, exec = {}) {
+      const sid = exec?.agent?.id ?? null;
+      const needle = String(args.of ?? '').trim();
+      if (!needle) return { ok: false, error: 'of 不能为空' };
+
+      const hits = ledger
+        .active(undefined, scopeFilter(sid))
+        .filter(
+          (c) =>
+            String(c.id).startsWith(needle) ||
+            String(c.title ?? '').includes(needle) ||
+            String(c.aiw ?? '').includes(needle)
+        );
+      if (!hits.length) return { ok: false, error: `没找到匹配「${needle}」的有效条目` };
+      if (hits.length > 1) {
+        // 宁可让它失败也不猜：改错一条比不改更糟，人会以为已经改好了
+        return {
+          ok: false,
+          error: `「${needle}」匹配到 ${hits.length} 条，请给更精确的 id`,
+          candidates: hits.slice(0, 5).map((c) => ({
+            id: String(c.id).slice(0, 8),
+            kind: c.kind,
+            aiw: c.aiw,
+          })),
+        };
+      }
+
+      const old = hits[0];
+      const r = ingest({
+        line: args.line,
+        body: args.body ?? args.line,
+        kind: args.kind ?? old.kind ?? 'fact',
+        epochId: 'ep-live',
+        ledger,
+        title: makeTitle(args.line),
+        source: { eventId: parseTail(args.line)?.source ?? '#会话' },
+        sessionId: sid,
+        ...(freshnessOf(args.line).snapshot
+          ? { validUntil: Date.now() + freshnessOf(args.line).ttlMs }
+          : {}),
+      });
+      if (!r.ok) {
+        return { ok: false, verdict: r.gate.verdict, issues: r.gate.issues.map((i) => i.code) };
+      }
+
+      ledger.supersede(old.id, r.claim.id, String(args.reason ?? '改写'));
+      epoch = chronicle.currentEpoch({ everyDays: epochDays });
+      chronicle.append(epoch, {
+        claimId: r.claim.id,
+        kind: r.claim.kind,
+        aiw: r.claim.aiw,
+        at: Date.now(),
+      });
+
+      return {
+        ok: true,
+        replaced: String(old.id).slice(0, 8),
+        replacedTitle: old.title ?? null,
+        id: r.claim.id,
+        verdict: r.gate.verdict,
       };
     },
   });
@@ -950,6 +1416,33 @@ ${rel.text}`,
         search: (q) => ledger.search(q, { limit: 50, ...scopeFilter(exec?.agent?.id) }),
         budget: Number(args.budget ?? budget),
       });
+      // 你问的那句话，就是下次的线索。学在「找得到」的那一次上：
+      // 找不到时没有对象可挂，硬编一条就是编造。
+      if (learnHintsOn) {
+        try {
+          for (const it of r.items) {
+            const c = ledger.get(it.claimId);
+            if (!c) continue;
+            const merged = learnHints(c, args.query);
+            if (merged) ledger.setHints(c.id, merged);
+          }
+        } catch (err) {
+          hookLog(err, 'learnHints failed');
+        }
+      }
+      // 「被取出来」本身就算用过。以前只有手动 memory_settle 才写 use_count /
+      // last_used_at，于是两条依赖它的判断都在说假话：热记忆说「没被 recall 过所以
+      // 还该催」，自检说「从没被想起过」——可它明明刚被取出去用过。
+      try {
+        const now = Date.now();
+        for (const it of r.items) {
+          const c = ledger.get(it.claimId);
+          if (!c) continue;
+          ledger.touch(c.id, { useCount: Number(c.useCount ?? 0) + 1, lastUsedAt: now });
+        }
+      } catch (err) {
+        hookLog(err, 'mark recall usage failed');
+      }
       return {
         skipped: r.skipped,
         reason: r.admission?.reason,
@@ -1987,7 +2480,7 @@ ${rel.text}`,
       required: ['text'],
     },
     output: OUT,
-    async execute(args, _exec = {}) {
+    async execute(args, exec = {}) {
       const intent = detectIntent(args.text);
       const content = stripCue(args.text) || String(args.text ?? '');
       const kind = args.kind ?? intent.kind;
@@ -2011,6 +2504,11 @@ ${rel.text}`,
         ledger,
         title: makeTitle(content),
         source: { eventId: '#会话' },
+        // 会话 id 必须带上：不带就是 session_id=NULL，而过滤条件是
+        // 「session_id 为空 或 等于本会话」——不带等于把这条记忆发给所有窗口。
+        // 之前这里漏了，memory_write 却带了，于是同一天写的两条记忆，
+        // 一条只在本会话可见、一条全窗口可见，看起来像"记忆自己乱跑"。
+        sessionId: exec?.agent?.id ?? null,
       });
       if (r.ok) {
         claimId = r.claim.id;
@@ -2092,8 +2590,11 @@ ${rel.text}`,
       '看这一轮被自动注入了什么（热记忆原文 + 统计），用来调 hotBytes 或验证注入是否生效。',
     parameters: { type: 'object', properties: {} },
     output: OUT,
-    async execute(args, _exec = {}) {
-      const hot = hotNow();
+    async execute(args, exec = {}) {
+      // 必须按当前会话过滤：hotNow() 走的是 hotFor(null)，那是「共享视图」，
+      // 也就是没有隔离时才会注入的东西。验收时拿它对照真实注入会得出相反结论
+      // ——我刚就这么被骗过一次：它列 11 条（含别的窗口的），实际注入只有 10 条。
+      const hot = hotFor(exec?.agent?.id ?? null);
       return {
         injected: config.hot !== false,
         budgetBytes: hotBytes,
@@ -2103,7 +2604,131 @@ ${rel.text}`,
         bytes: hot.bytes,
         counts: hot.counts,
         omitted: hot.omitted,
+        // 遗忘/想起这一层自己的状态：不报出来就又是「看起来像 bug」
+        decay: decayOn ? lastDecay : null,
+        agedNudge: agedNudgeOn,
+        aged: hot.aged ?? 0,
+        due: hot.due ?? 0,
+        // 情绪触发的定向回想：这次挑到的是哪个情绪（没挑到就是 null）
+        moodNudge: moodNudgeOn,
+        mood: hot.mood ?? null,
         text: hot.text,
+      };
+    },
+  });
+
+  // ---- 自检：把「看起来像 bug 的数据」一次列出来 ----
+  // 之前全靠人肉在注入里看出脏条目：请求被当事实收、标题是一截路径、
+  // 机器文本被当情绪起因……每一次都是被人先看见，我才知道。
+  // 工具化之后是我自己查，而不是等人来指。
+  ctx.tools.register({
+    name: 'memory_selfcheck',
+    description:
+      '自检当前生效的记忆：列出可疑条目（正文混进宿主文本、标题是路径碎片、断言过长、没有正文、已冷却）、' +
+      '词面高度相近的重复嫌疑、待办有没有写截止日（undated）、存了但从没被想起过的（dormant），以及各类计数。只读，不改任何数据。',
+    parameters: { type: 'object', properties: {} },
+    output: OUT,
+    async execute(args, exec = {}) {
+      const sid = exec?.agent?.id ?? null;
+      const claims = ledger.active(undefined, scopeFilter(sid));
+      const HOST_TEXT =
+        /<goal_round>|<untrusted-memory>|Current runtime context\.|MNEMON RUNTIME MEMORY|Tokens prefixed by @/;
+      const problems = [];
+      for (const c of claims) {
+        const why = [];
+        if (HOST_TEXT.test(String(c.body ?? ''))) why.push('正文里有宿主注入文本');
+        if (/^["']?[A-Za-z]:[\\/]/.test(String(c.title ?? ''))) why.push('标题是路径碎片');
+        if (String(c.aiw ?? '').length > 160) why.push('断言过长（>160 字）');
+        if (!String(c.aiw ?? '').trim()) why.push('没有正文');
+        if (c.cold) why.push('已冷却');
+        if (why.length) {
+          problems.push({
+            id: String(c.id).slice(0, 8),
+            kind: c.kind,
+            title: c.title,
+            why,
+          });
+        }
+      }
+      /** @type {Record<string, number>} */
+      const counts = {};
+      for (const c of claims) counts[c.kind] = (counts[c.kind] ?? 0) + 1;
+
+      // 重复嫌疑：同一类里两条断言词面高度相近，多半在说同一件事。
+      // 注入变长最隐蔽的原因不是条目多，是同一件事分三条说——每轮都在念三遍。
+      // 只提示、不自动合并：合并要靠语义，词面相近也可能是"同一条规则的两个例外"。
+      const bigrams = (s) => {
+        const t = String(s ?? '').replace(/[\s。，、；：！？""''（）()《》「」【】]/g, '');
+        const out = new Set();
+        for (let i = 0; i + 1 < t.length; i++) out.add(t.slice(i, i + 2));
+        return out;
+      };
+      const jaccard = (a, b) => {
+        if (!a.size || !b.size) return 0;
+        let inter = 0;
+        for (const g of a) if (b.has(g)) inter++;
+        return inter / (a.size + b.size - inter);
+      };
+      const pool = claims.filter((c) => c.kind !== 'state');
+      const pairs = [];
+      for (let i = 0; i < pool.length; i++) {
+        const ga = bigrams(pool[i].aiw);
+        for (let j = i + 1; j < pool.length; j++) {
+          if (pool[i].kind !== pool[j].kind) continue;
+          const s = jaccard(ga, bigrams(pool[j].aiw));
+          if (s >= 0.45) {
+            pairs.push({
+              a: String(pool[i].id).slice(0, 8),
+              b: String(pool[j].id).slice(0, 8),
+              kind: pool[i].kind,
+              score: Number(s.toFixed(2)),
+              titles: [pool[i].title, pool[j].title],
+            });
+          }
+        }
+      }
+      pairs.sort((x, y) => y.score - x.score);
+
+      // 「该想起的」里只认带日期的条目。待办写了却没写日期，就等于永远不会响——
+      // 这不是脏数据，所以单列一份，别混进 problems 吓人。真正要修的是两种：
+      // 完全没日期（补一个截止日），和写了日期但写法认不出（写法对不上规则）。
+      // 只看 open：结论和流程本来就没有"交期"，拿这个去点它们的名只会制造噪音。
+      const nowMs = Date.now();
+      const undated = [];
+      for (const c of claims) {
+        if (String(c.kind) !== 'open') continue;
+        const aiw = String(c.aiw ?? '');
+        if (!aiw.trim()) continue;
+        if (dueInDays(aiw, nowMs) !== null) continue;
+        const hasDate = /\b\d{4}-\d{2}-\d{2}\b/.test(aiw);
+        undated.push({
+          id: String(c.id).slice(0, 8),
+          kind: c.kind,
+          title: c.title,
+          why: hasDate
+            ? '日期没被认成截止日：紧挨着写「截止/到期」，或让日期在句首'
+            : '没写日期，时间针不会提醒',
+        });
+      }
+
+      // 存进来之后再没被任何一次 recall 命中过的——热记忆、时间针、recall 三套
+      // 都管不到它们，只能靠这份清单，否则它们会一直占着位置却从不出现。
+      const dormant = findDormant(claims, { now: nowMs });
+
+      return {
+        ok: true,
+        session: sid ? String(sid).slice(0, 12) : 'global',
+        total: claims.length,
+        counts,
+        cold: claims.filter((c) => c.cold).length,
+        problems,
+        undated,
+        dormant,
+        similar: pairs.slice(0, 5),
+        hint:
+          problems.length || pairs.length || undated.length || dormant.length
+            ? '可疑条目用 memory_forget / memory_supersede 处理；词面相近的可以 memory_supersede 合成一条；undated 的补个截止日，时间针才会响；dormant 的要么删掉、要么给它补 hints（下次换个说法也找得到）'
+            : '没发现可疑条目',
       };
     },
   });
