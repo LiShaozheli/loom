@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import { stripTail, parseTail, contentKey } from './aiw.js';
 import { gate } from './gate.js';
+import { boundednessOf } from './bounded.js';
 
 /** 内容哈希：天然幂等，同一条记忆重复写入不会产生两条 */
 export function claimId(text) {
@@ -72,6 +73,14 @@ export function ingest(input) {
   }
 
   // 4) 入库
+  // valid_from 仍是写入时刻（衰减基线 + 注入排序键，语义不动）。
+  // 「最近少喝咖啡」这类有时限的说法在收下时就带上 14 天窗口；
+  // 调用方显式给了 validUntil（快照 3 天、状态 48 小时、沉淀池 90 天）时以它为准。
+  const now = input.validFrom ?? Date.now();
+  const bounded = boundednessOf(aiw);
+  const validUntil =
+    input.validUntil ?? (bounded.bounded ? now + bounded.ttlMs : null);
+
   const claim = {
     // 内容指纹决定身份：标点、kind 的差异都不该产生第二条记忆
     id: claimId(contentKey(aiw)),
@@ -83,10 +92,10 @@ export function ingest(input) {
     source: draft.source,
     epochId,
     taint: input.taint ?? 'none',
-    validFrom: input.validFrom ?? Date.now(),
+    validFrom: now,
     // 未来时间 = 到期自动失效；null = 一直有效。
     // 一条「现在有几条记忆」的读数三天后就是假话，必须能自己过期。
-    validUntil: input.validUntil ?? null,
+    validUntil,
     // 沉淀池里的候选故事从 0.4 起：爬到 1 才算"这件事反复出现过"，才进注入
     salience: input.salience ?? 1,
     useCount: 0,

@@ -31,6 +31,23 @@ const isSeed = (c) => c.kind === 'story' && Number(c.salience ?? 1) < 1;
 const isTrusted = (c) => !c.taint || c.taint === 'none';
 const bytesOf = (s) => Buffer.byteLength(s, 'utf8');
 
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/**
+ * 限时条目的可见标注：「（最近，至 11-17）」，按**本地**日历取月日。
+ * 调用方通常已经用 ledger.active() 过了窗口，这里再判一次到期，
+ * 免得直接传入的过期条目也被注入；已有标注的不重复加。
+ */
+const temporalSuffix = (c, now) => {
+  if (!c?.validTo || c.validTo <= now) return '';
+  // 有 temporal 列时只标注 bounded；没有这一列时按「有未来到期日」判断。
+  if (c.temporal && c.temporal !== 'bounded') return '';
+  const aiw = String(c.aiw ?? '');
+  if (aiw.includes('（最近，至')) return '';
+  const d = new Date(c.validTo);
+  return `（最近，至 ${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}）`;
+};
+
 /**
  * @param {{kind:string, aiw:string, title?:string, validFrom?:number, cold?:boolean, taint?:string}[]} claims
  * @param {{maxBytes?:number, maxRules?:number, maxPrefs?:number, maxFacts?:number, appendOnly?:boolean, order?:number}} [opts]
@@ -47,7 +64,10 @@ export function buildHotMemory(claims, opts = {}) {
   } = opts;
 
   const usable = claims.filter((c) => c.aiw);
-  const live = usable.filter((c) => !c.cold && isTrusted(c));
+  // 过期条目不注入：正常调用方传的是 active()，但直接传入的形状也要挡住。
+  const live = usable.filter(
+    (c) => !c.cold && isTrusted(c) && (!c.validTo || c.validTo > now)
+  );
   // 被挡在外面的条数要报出去，否则「记忆变少了」看起来像 bug
   const tainted = usable.filter((c) => !c.cold && !isTrusted(c)).length;
 
@@ -101,7 +121,7 @@ export function buildHotMemory(claims, opts = {}) {
     : '';
 
   for (const c of picked) {
-    const line = `- ${c.aiw}`;
+    const line = `- ${c.aiw}${temporalSuffix(c, now)}`;
     const cost = bytesOf(line) + 1;
     if (used + cost > maxBytes) {
       omitted++;

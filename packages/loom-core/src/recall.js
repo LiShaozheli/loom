@@ -53,7 +53,9 @@ export function recall(input) {
   const pool = search ? search(query) : claims;
 
   const scored = pool
-    .filter((c) => !c.validTo)
+    // valid_to 存的是毫秒时间戳：没有失效时间、或失效时间还没到，都算有效。
+    // 只写 !c.validTo 会把「明天到期但今天仍有效」的条目一并筛掉。
+    .filter((c) => !c.validTo || c.validTo > Date.now())
     .map((claim) => ({ claim, score: scoreClaim(claim, route) }))
     .filter((x) => x.score >= minScore)
     .sort((a, b) => b.score - a.score);
