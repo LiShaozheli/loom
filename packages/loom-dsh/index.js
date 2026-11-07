@@ -34,7 +34,7 @@ import {
   SEED_PROMOTE_AT,
 } from './vendor/seeds.js';
 import { pickQuotes } from './vendor/quotes.js';
-import { findDuplicates } from './vendor/merge.js';
+import { findDuplicates, findAdjacent } from './vendor/merge.js';
 import { freshnessOf, findContradictions } from './vendor/freshness.js';
 import { messageText, messageKey } from './vendor/archive.js';
 import { runLoomCommand } from './vendor/command.js';
@@ -995,10 +995,18 @@ ${lines.join(String.fromCharCode(10))}`;
       });
       for (const old of stale) ledger.supersede(old.id, claim.id, '被新数据推翻');
       if (stale.length) hookLog(null, `stale ${stale.length} -> ${claim.id}`);
-      return [...dups, ...stale];
+
+      // 第三档：像、但没到合并线——旧说法可能已被这条顶掉，也可能只是碰巧同 topic。
+      // 不自动动它，交给调用方看一眼（memory_write 会把它带回去）。
+      const adjacent = findAdjacent(pool, {
+        id: claim.id,
+        aiw: claim.aiw,
+        kind: claim.kind ?? 'fact',
+      });
+      return { merged: dups, stale, adjacent };
     } catch (err) {
       hookLog(err);
-      return [];
+      return { merged: [], stale: [], adjacent: [] };
     }
   };
 
@@ -1288,6 +1296,7 @@ ${lines.join(String.fromCharCode(10))}`;
         hints: args.hints ?? null,
         ...(freshnessOf(line).snapshot ? { validUntil: Date.now() + freshnessOf(line).ttlMs } : {}),
       });
+      let near = [];
       if (r.ok) {
         epoch = chronicle.currentEpoch({ everyDays: epochDays });
         chronicle.append(epoch, {
@@ -1297,7 +1306,8 @@ ${lines.join(String.fromCharCode(10))}`;
           at: Date.now(),
         });
         // 手写一条重复的也算重复：同一个意思留两条，召回时必然出现两遍
-        absorb(r.claim);
+        // 顺带取回「像但没合并」的旧条：若是同一件事的旧说法，得由调用方顶掉
+        near = absorb(r.claim).adjacent ?? [];
       }
       return {
         ok: r.ok,
@@ -1305,6 +1315,16 @@ ${lines.join(String.fromCharCode(10))}`;
         id: r.claim?.id ?? null,
         missing: r.gate.missing ?? [],
         issues: r.gate.issues.map((i) => i.code),
+        ...(near.length
+          ? {
+              near: near.map((n) => ({
+                id: n.id.slice(0, 8),
+                score: Number(n.score.toFixed(2)),
+                text: String(n.aiw ?? '').slice(0, 40),
+              })),
+              note: '这几条像但不是重复；若是同一件事的旧说法，用 memory_supersede 顶掉它',
+            }
+          : {}),
       };
     },
   });

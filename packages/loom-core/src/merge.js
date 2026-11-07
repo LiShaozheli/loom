@@ -16,6 +16,43 @@ const norm = (s) =>
     .replace(/[\s，。、；：！？,.;:!?'"“”‘’()（）【】[\]]/g, '')
     .trim();
 
+const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNIT = { 十: 10, 百: 100, 千: 1000 };
+
+/** 十二 → 12、二十三 → 23、一百零五 → 105 */
+function cnToNumber(s) {
+  let section = 0;
+  let num = 0;
+  for (const ch of s) {
+    if (ch in CN_DIGIT) num = CN_DIGIT[ch];
+    else if (ch in CN_UNIT) {
+      section += (num || 1) * CN_UNIT[ch];
+      num = 0;
+    }
+  }
+  return section + num;
+}
+
+/**
+ * 抽出一条话里的"数"：阿拉伯数字和中文数字都算。
+ *
+ * 为什么必须认中文数字：原来的实现只认 `\d+`，于是「只有三个好友」和
+ * 「只有两个好友」抽出来都是空串 —— 判成"数值相同"，接着被判成重复合并。
+ * 那是真事：一个数字量的变化被当成了同义改写，旧条目被顶掉。
+ * 中文数字误判（「一样」「一起」里的"一"）只会让两句更不容易判重复，
+ * 方向是安全的：宁可漏合并，不可错合并。
+ *
+ * @param {string} text
+ * @returns {string} 排序后拼起来，用于相等比较
+ */
+export function numericTokens(text) {
+  const t = String(text ?? '');
+  const out = [];
+  for (const m of t.matchAll(/\d+(?:[.,]\d+)?/g)) out.push(String(Number(m[0].replace(/,/g, ''))));
+  for (const m of t.matchAll(/[零〇一二两三四五六七八九十百千]+/g)) out.push(String(cnToNumber(m[0])));
+  return out.sort().join(',');
+}
+
 /** 二元组集合 */
 function bigrams(s) {
   const t = norm(s);
@@ -65,7 +102,7 @@ export function findDuplicates(claims, next) {
   const { aiw, kind, minScore = 0.66, minLen = 8 } = next;
   const target = norm(aiw);
   if (target.length < minLen) return [];
-  const numbers = (s) => (String(s ?? '').match(/\d+(?:\.\d+)?/g) ?? []).join(',');
+  const numbers = numericTokens;
 
   /** @type {{id:string, aiw?:string, score:number}[]} */
   const hits = [];
@@ -100,4 +137,36 @@ export function overlap(query, text) {
   let shared = 0;
   for (const g of A) if (B.has(g)) shared++;
   return { shared, ratio: shared / A.size };
+}
+
+/**
+ * 找出「可能在说同一件事，但改了口」的旧条目——给写记忆的人看一眼，不自动合并。
+ *
+ * 为什么需要这一档：重复合并（findDuplicates, ≥0.66）和读数推翻（findContradictions）
+ * 都要求两句话长得像。「我改主意了」「这条说错了」往往换了一套说法，词面相似度
+ * 落在 0.3~0.65 这条带子里——旧条目于是留在池子里，召回时和新条目并排出现，
+ * 注入里同时躺着互相矛盾的两句。这个坑真实发生过：用户说「错的记忆不会自己失效」。
+ *
+ * 为什么不干脆在这档自动 supersede：0.35~0.65 也是"两件事恰好共享几个词"的高发区
+ * （同一 topic 下的两条不同事实），自动顶掉会丢真的事实。所以这里只**提示**，
+ * 由写的人（或其后的那一轮）判断。
+ *
+ * @param {{id:string, kind?:string, aiw?:string}[]} claims
+ * @param {{aiw:string, id?:string, kind?:string, minScore?:number, maxScore?:number, limit?:number}} next
+ * @returns {{id:string, aiw?:string, score:number}[]}
+ */
+export function findAdjacent(claims, next) {
+  const { aiw, kind, minScore = 0.35, maxScore = 0.66, limit = 2 } = next;
+  const target = norm(aiw);
+  if (target.length < 8) return [];
+  /** @type {{id:string, aiw?:string, score:number}[]} */
+  const hits = [];
+  for (const c of Array.isArray(claims) ? claims : []) {
+    if (!c?.id || !c.aiw) continue;
+    if (c.id === next.id) continue;
+    if ((c.kind ?? '') !== (kind ?? '')) continue;
+    const score = similarity(c.aiw, aiw);
+    if (score >= minScore && score < maxScore) hits.push({ id: c.id, aiw: c.aiw, score });
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
