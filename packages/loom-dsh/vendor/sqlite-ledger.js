@@ -9,6 +9,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { bigrams, contentBigrams, unigrams } from './aiw.js';
+import { boundednessOf } from './bounded.js';
 export { bigrams };
 
 const DDL = `
@@ -97,7 +98,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
  * 一旦要做改默认值、拆表、重建索引，探测就写不出正确的顺序了；
  * 而且它没有记录——没人知道这份库停在哪个版本，只能靠猜。
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /**
  * 迁移按 version 升序执行，每一步是原子的：失败就整体回滚，
@@ -131,6 +132,42 @@ const MIGRATIONS = [
         .all()
         .some((c) => c.name === 'hints');
       if (!has) db.exec('ALTER TABLE claim ADD COLUMN hints TEXT');
+    },
+  },
+  {
+    version: 4,
+    name: 'claim 记到期原因（只有「有时限的说法」才标「最近」）',
+    /**
+     * 光有 valid_to 不够：快照读数（3 天）、状态（48 小时）、沉淀池（90 天）
+     * 也都有到期日，但它们不是「最近少喝咖啡」那种有时限的说法，不该在注入时
+     * 标成「（最近，至 MM-DD）」——那是把一句读数伪装成一条临时偏好。
+     *
+     * 回填口径：状态看 kind，沉淀池看 salience，剩下的用同一套词面判断
+     * （能认出来的才是 bounded，其余一律 ttl）。宁可少标一条，不可错标一条。
+     */
+    up: (db) => {
+      const has = db
+        .prepare("SELECT name FROM pragma_table_info('claim')")
+        .all()
+        .some((c) => c.name === 'temporal');
+      if (!has) db.exec('ALTER TABLE claim ADD COLUMN temporal TEXT');
+      const rows = db
+        .prepare(
+          'SELECT id,aiw,kind,salience FROM claim WHERE valid_to IS NOT NULL AND temporal IS NULL'
+        )
+        .all();
+      const upd = db.prepare('UPDATE claim SET temporal = ? WHERE id = ?');
+      for (const r of rows) {
+        const t =
+          r.kind === 'state'
+            ? 'state'
+            : Number(r.salience ?? 1) < 1
+              ? 'seed'
+              : boundednessOf(String(r.aiw ?? '')).bounded
+                ? 'bounded'
+                : 'ttl';
+        upd.run(t, r.id);
+      }
     },
   },
 ];
@@ -204,8 +241,8 @@ export class SqliteLedger {
     const bg = bigrams(`${claim.aiw} ${claim.title} ${claim.body ?? ''} ${claim.hints ?? ''}`);
     this.db
       .prepare(
-        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,valid_to,salience,use_count,cold,session_id,hints)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO claim (id,kind,body,aiw,bg,title,confidence,source_event,epoch_id,taint,valid_from,valid_to,salience,use_count,cold,session_id,hints,temporal)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         claim.id,
@@ -224,7 +261,8 @@ export class SqliteLedger {
         claim.useCount ?? 0,
         claim.cold ? 1 : 0,
         claim.sessionId ?? null,
-        claim.hints ?? null
+        claim.hints ?? null,
+        claim.temporal ?? null
       );
     const rowid = this.db.prepare('SELECT rowid FROM claim WHERE id = ?').get(claim.id).rowid;
     this.db
@@ -259,6 +297,7 @@ export class SqliteLedger {
       cold: !!row.cold,
       sessionId: row.session_id ?? null,
       hints: row.hints ?? null,
+      temporal: row.temporal ?? undefined,
     };
   }
 

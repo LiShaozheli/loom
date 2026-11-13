@@ -80,6 +80,11 @@ export function ingest(input) {
   const bounded = boundednessOf(aiw);
   const validUntil =
     input.validUntil ?? (bounded.bounded ? now + bounded.ttlMs : null);
+  // 到期原因：谁给的到期日就按谁算。hot.js 只给 'bounded' 加「最近，至」标注——
+  // 只有「最近少喝咖啡」这类句子是被说成有时限的；读数的到期是我们自己设的，
+  // 把它标成「最近」等于把一句读数伪装成一条临时偏好。
+  const temporal =
+    input.temporal ?? (input.validUntil != null ? 'ttl' : bounded.bounded ? 'bounded' : null);
 
   const claim = {
     // 内容指纹决定身份：标点、kind 的差异都不该产生第二条记忆
@@ -106,6 +111,7 @@ export function ingest(input) {
     // 自动的那份不在这里产生：它来自「你问它的原话」（memory_recall 时学），
     // 从正文里抽是无效功——body 本来就在索引里。
     hints: input.hints ?? null,
+    temporal,
   };
   ledger.put(claim);
 

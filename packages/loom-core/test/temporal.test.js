@@ -98,3 +98,25 @@ test('recall 回归：明天到期的 fact 今天必须返回 1（修复前是 0
   assert.equal(got.items[0].claimId, r.claim.id);
   ledger.close();
 });
+
+test('ingest：快照读数有到期日，但不算「有时限的说法」，不标「最近」', () => {
+  const ledger = fresh();
+  const now = Date.now();
+  // 读数：调用方显式给 3 天 TTL，句面里没有「最近…不…」这种说法。
+  // 它的到期日是我们设的，不是用户说「最近」。标成「最近」会把一句读数
+  // 伪装成一条临时偏好——这正是 T005 要收窄的那个洞。
+  const r = add(ledger, '账本里现在有 132 条断言', { validUntil: now + 3 * DAY });
+  const c = ledger.get(r.claim.id);
+  assert.equal(c.temporal, 'ttl');
+  const hot = buildHotMemory([c]);
+  assert.ok(hot.text.includes('132'), hot.text);
+  assert.ok(!hot.text.includes('（最近，至'), hot.text);
+  ledger.close();
+});
+
+test('ingest：句面自带时限的条目 temporal 标 bounded', () => {
+  const ledger = fresh();
+  const r = add(ledger, '我最近不喜欢喝咖啡了');
+  assert.equal(ledger.get(r.claim.id).temporal, 'bounded');
+  ledger.close();
+});
