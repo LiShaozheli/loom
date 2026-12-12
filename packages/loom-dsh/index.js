@@ -1603,7 +1603,9 @@ ${lines.join(String.fromCharCode(10))}`;
           });
       }
       const strong = Number(semantic[0]?.score ?? 0) >= 0.55;
-      const semBlock = semantic.length
+      // 字面已经给了三条以上时不再插语义块：bge-small 对长中文句子的分数不可靠，
+      // 实测「剪得比歌长」这个问句里，它把「评论第一句要具体」算成 0.76 顶在最前面。
+      const semBlock = (semantic.length && r.items.length < 3)
         ? (strong
             ? '**【先看】语义命中（换个说法也对得上）**\n'
             : '**语义命中（分数偏低，只作参考）**\n') +

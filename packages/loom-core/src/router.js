@@ -132,6 +132,13 @@ export function scoreClaim(claim, route) {
   // 问题里没带路径时，这种条目降一半权重。
   const pathish = /[A-Za-z]:\\|\.(flv|mp4|mp3|wav|m4a|png|jpe?g|zip)\b/i.test(claim.aiw ?? '');
   if (pathish && route.entities.length === 0) score *= 0.5;
+  // 同理：story 是他自己说过的话（「我要给你唱首歌」「可惜了」），只因为共用「音乐」
+  // 「切」就排到规则前面。问的不是往事时降一半；问的若是往事（上次/当时/我们说），
+  // 这些原话恰恰就是答案，不能压。
+  const pastish = /上次|之前|当时|那次|我们|一起|记得|说过|你说|跟我说|答应|你自己|可以自己/.test(
+    route.query ?? ''
+  );
+  if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) score *= 0.7;
   return score;
 }
 
