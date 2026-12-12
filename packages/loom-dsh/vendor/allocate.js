@@ -10,12 +10,18 @@ import { chars4Counter } from './contracts.js';
  */
 export function allocate({ candidates, budget, counter = chars4Counter, minScore = 0.01 }) {
   const sorted = [...candidates].sort((a, b) => b.score - a.score);
+  // 预算不该被「勉强沾边」的条目填满：一次只回一条真答案，比回 24 条里夹着答案好。
+  // 相对门槛跟着第一名走——第一名 0.3 时，0.13 以下的都不进。
+  const top = sorted.length ? sorted[0].score : 0;
+  const floor = Math.max(minScore, top * 0.55);
   const items = [];
   const pointers = [];
   let used = 0;
 
   for (const cand of sorted) {
-    if (cand.score < minScore) continue;
+    if (cand.score < floor) continue;
+    // 一次最多八条：多出来的不是备选，是噪声。
+    if (items.length >= 8) break;
     const { claim } = cand;
     const fullCost = counter.count(claim.aiw ?? '');
     const titleCost = counter.count(claim.title ?? '');

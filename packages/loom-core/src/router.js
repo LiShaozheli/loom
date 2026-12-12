@@ -127,6 +127,11 @@ export function scoreClaim(claim, route) {
   let score = 0.5 * lex + entHits * 0.5 + 0.15 * uni;
   if (route.kinds.includes(claim.kind)) score += 0.2;
   if (route.since && claim.validFrom >= route.since) score += 0.1;
+  // 光一条文件路径的「记忆」（用户把一段命令行原样贴进来）在问别的事时会靠共用的
+  // 「切」「视频」抢分：实测六条路径占了前六名，把「超过五分钟就是切错了」压到第七。
+  // 问题里没带路径时，这种条目降一半权重。
+  const pathish = /[A-Za-z]:\\|\.(flv|mp4|mp3|wav|m4a|png|jpe?g|zip)\b/i.test(claim.aiw ?? '');
+  if (pathish && route.entities.length === 0) score *= 0.5;
   return score;
 }
 
