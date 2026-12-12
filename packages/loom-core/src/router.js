@@ -79,24 +79,45 @@ export function scoreClaim(claim, route) {
   // 线索（hints）也进 core：它写的就是「以后可能怎么被问起」，与问题天然同构，
   // 放进原文那边的分量里反而会被长文本稀释。只在线索里出现的词，这里必须给分，
   // 否则会出现「FTS 找到了、打分打 0 分、于是 memory_recall 什么都不给」的假空手。
-  const core = `${claim.aiw ?? ''} ${claim.title ?? ''} ${claim.hints ?? ''}`;
+  // 真正会害人的是「线索就是这句问题」——上一轮它被这句话搜到，系统把问题抄进了线索，
+  // 下一轮同一句话再来，它就凭着自己身上那句话词面完美重合（实测 0.68）。
+  // 换个说法的线索是合法的（「我嫌剪出来的东西比歌长」和「剪得比歌长」就该互相找到），
+  // 所以只在「线索与当前问题几乎是同一句」时才打折，别一刀切。
+  const hintParts = String(claim.hints ?? '')
+    .split('｜')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hintEcho = hintParts.reduce(
+    (max, h) => Math.max(max, cosineBigram(route.query ?? '', h)),
+    0
+  );
+  const coreNoHints = `${claim.aiw ?? ''} ${claim.title ?? ''}`;
+  const core = `${coreNoHints} ${claim.hints ?? ''}`;
   const full = `${core} ${claim.body ?? ''}`;
   const lexCore = cosineBigram(route.query ?? '', core);
+  const lexEff = hintEcho >= 0.75 ? lexCore * 0.5 : lexCore;
   const entHits = route.entities.length
     ? route.entities.filter((e) => full.toLowerCase().includes(e.toLowerCase())).length /
       route.entities.length
     : 0;
 
-  const uni = unigramScore(route.query ?? '', core);
+  // 单字兜底也分两路：换说法的线索该算进来，单纯回声不算。
+  const uniCore = unigramScore(route.query ?? '', core);
+  const uniOwn = unigramScore(route.query ?? '', coreNoHints);
+  const uni = hintEcho >= 0.75 ? uniOwn : uniCore;
 
   //「该不该答」与「排第几」是两个判断，不能用一个分数兼着：
   //   该不该答——压缩文本里要真有重合。用余弦而不是命中率：命中率按问题切词数做分母，
   //             原文越长越容易蹭到，实测判空率会被打下来（64% → 41%）。
   //             余弦在分母里带上了文档长度，长原文自动被折价。
   //   排第几——  可以看原文。FTS 本来就是靠原文找到的，排序不用它等于白找。
+  //「该不该答」和「排第几」分开：门槛仍看原始证据（靠线索找到的也算找到了，
+  // 只是不配排在前面），排序才用打了折的 lexEff。
   if (lexCore === 0 && entHits === 0 && uni === 0) return 0;
 
-  const lex = Math.max(lexCore, cosineBigram(route.query ?? '', full));
+  // 排序那一路也不能被回声借力：回声条只能用自己的正文去争名次。
+  const fullForRank = hintEcho >= 0.75 ? `${coreNoHints} ${claim.body ?? ''}` : full;
+  const lex = Math.max(lexEff, cosineBigram(route.query ?? '', fullForRank));
 
   let score = 0.5 * lex + entHits * 0.5 + 0.15 * uni;
   if (route.kinds.includes(claim.kind)) score += 0.2;

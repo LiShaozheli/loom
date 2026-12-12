@@ -205,6 +205,19 @@ export function identifiers(text) {
   };
   return [...new Set(parts.filter((s) => s.length >= 2 && looksLikeId(s)))];
 }
+/** 纯虚字组成的 bigram 不算内容：「看起来」「起来的」这种在长句里到处都是，
+ *  两个不相干的句子靠它们也能凑出很高的词面重合度（实测闲聊条在「缓存命中率为什么
+ *  看起来很高」上拿到 0.50 分，把真正的那条挤下去）。只在**两个字都是虚字**时才丢，
+ *  「很高」「切出」这类一半实词的一律保留。 */
+const STOP_CHARS = new Set([
+  '的', '了', '呢', '啊', '嘛', '吧', '呀', '哦', '吗', '着', '过',
+  '是', '有', '在', '我', '你', '他', '她', '它', '们', '这', '那',
+  '什', '么', '哪', '怎', '为', '多', '少', '看', '起', '来', '去',
+  '就', '也', '都', '还', '很', '太', '更', '最', '会', '要', '和',
+  '与', '跟', '把', '被', '给', '让', '对', '从', '向', '而', '但',
+  '却', '又', '再', '个', '上', '下', '里', '中', '说', '那', '样',
+]);
+
 /** 把中文切成 bigram；拉丁/数字整段保留。
  *  必须先按文字系统切开：「报ENOENT」若整段处理会切出 报e/en/no，中文那半边就丢了。 */
 export function bigrams(text) {
@@ -212,8 +225,12 @@ export function bigrams(text) {
   const out = new Set();
   for (const run of raw.matchAll(/[\p{Script=Han}]+/gu)) {
     const ch = [...run[0]];
-    if (ch.length === 1) out.add(ch[0]);
-    for (let i = 0; i < ch.length - 1; i++) out.add(ch[i] + ch[i + 1]);
+    if (ch.length === 1 && !STOP_CHARS.has(ch[0])) out.add(ch[0]);
+    for (let i = 0; i < ch.length - 1; i++) {
+      const g = ch[i] + ch[i + 1];
+      if (STOP_CHARS.has(ch[i]) && STOP_CHARS.has(ch[i + 1])) continue;
+      out.add(g);
+    }
   }
   for (const m of raw.matchAll(/[A-Za-z0-9][A-Za-z0-9_.:-]*/g)) out.add(m[0].toLowerCase());
   return [...out].join(' ');
