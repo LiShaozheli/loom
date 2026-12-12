@@ -315,17 +315,54 @@ function liveNow() {
   return SHARED.live;
 }
 
+/** 热记忆的会话内冻结缓存（2026-12-05）。
+ *  系统提示在请求最前面，热块每轮重算就等于每轮换一次前缀，后面整段历史全部作废。
+ *  所以同一会话同一天里，这块文本只算一次；只有「写了新记忆」或「跨天」才重算。
+ *  代价：这轮想起的旧事会慢半拍；收益：轮次里前缀稳定，缓存能真正命中。 */
+const HOT_CACHE = new Map();
+const HOT_CACHE_MAX = 64;
+// 缓存寿命：只求「一轮之内、连续几次调用」前缀稳定；跨轮/跨天照常重算。
+// 太短等于没冻，太长会让状态过期、时间针到期在会话里迟迟不反映。
+const HOT_TTL_MS = 3 * 60 * 1000;
+
+function hotDay() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 有新记忆落库：下一次取热块时重算一次，之后继续冻结 */
+function markHotDirty() {
+  for (const v of HOT_CACHE.values()) v.dirty = true;
+}
+SHARED.dirtyHot = markHotDirty;
+
+function computeHot(sid) {
+  const live = liveNow();
+  if (!live) return '';
+  const got = live.hotFor(sid);
+  return got?.text == null ? '' : String(got.text);
+}
+
 /** 热记忆文本：永远读「当前实例」，读不到就给空串。
  *  装 prompt 的时候绝不允许抛——记忆是增强，不是前提。
  *  失败原因（库被关、库损坏、磁盘满……）写进 hook-errors.log，这一轮照常继续。 */
 function hotText(sid) {
   try {
-    const live = liveNow();
-    if (!live) return '';
-    const got = live.hotFor(sid);
-    return got?.text == null ? '' : String(got.text);
+    const freeze = SHARED.config?.hotFreeze === true;
+    if (!freeze) return computeHot(sid);
+    const key = sid == null ? '~global' : String(sid);
+    const now = Date.now();
+    const hit = HOT_CACHE.get(key);
+    if (hit && !hit.dirty && now - hit.at < HOT_TTL_MS) return hit.text;
+    const text = computeHot(sid);
+    if (HOT_CACHE.size > HOT_CACHE_MAX) HOT_CACHE.clear();
+    HOT_CACHE.set(key, { text, at: now, day: hotDay(), dirty: false });
+    return text;
   } catch (err) {
     try {
+      // 库断了／读不到：别把上一次的旧文本当现状继续发出去
+      if (sid == null) HOT_CACHE.clear();
+      else HOT_CACHE.delete(String(sid));
       SHARED.log?.(err, 'prompt section failed');
     } catch {}
     return '';
@@ -373,6 +410,11 @@ export const Config = Schema
         .min(1)
         .max(999)
         .default(95),
+      hotFreeze: Schema.boolean()
+        .description(
+          '会话内冻结热记忆文本：3 分钟内只算一次，写入新记忆/状态变化/跨天/重载都会重算（前缀缓存友好）'
+        )
+        .default(false),
       hotRelated: Schema.boolean()
         .description('按这一轮的话主动想起相关旧记忆（纯词面匹配，不调模型）')
         .default(true),
@@ -872,6 +914,10 @@ ${lines.join(String.fromCharCode(10))}`;
   // 把自己登记成「当前实例」：上一代实例遗留的 prompt section 和路由，取到的都是这一份。
   const myLive = { hotFor, snapshot: null };
   SHARED.live = myLive;
+  // 顶层 hotText 只在模块作用域，读不到本次 apply 的 config，挂在共享状态上
+  SHARED.config = config;
+  // 重载／换配置后热块必须重算，否则旧配置下的缓存文本会继续被用
+  HOT_CACHE.clear();
 
   // 卸载时：先摘掉自己的登记（别让旧闭包再被当成活的），再减引用。
   // 连接不直接 close——别的实例可能还在用。
@@ -1003,6 +1049,8 @@ ${lines.join(String.fromCharCode(10))}`;
         aiw: claim.aiw,
         kind: claim.kind ?? 'fact',
       });
+      // 落了新记忆：热块下次取用前重算一次（之后继续冻结）
+      markHotDirty();
       return { merged: dups, stale, adjacent };
     } catch (err) {
       hookLog(err);
@@ -1083,6 +1131,8 @@ ${lines.join(String.fromCharCode(10))}`;
       aiw: r.claim.aiw,
       at: Date.now(),
     });
+    // 状态是「当下」，变了就得让热块重算，否则会话里一直显示旧情绪
+    markHotDirty();
     return r.claim;
   };
 
@@ -1436,6 +1486,28 @@ ${lines.join(String.fromCharCode(10))}`;
         search: (q) => ledger.search(q, { limit: 50, ...scopeFilter(exec?.agent?.id) }),
         budget: Number(args.budget ?? budget),
       });
+      // 语义召回：字面检索换一种说法就漏（「没认出来的歌」找不到「未识别片段」）。
+      // 本地向量服务在 127.0.0.1:8791，没起或超时就静默退回纯字面，不影响主流程。
+      let semantic = [];
+      try {
+        const resp = await fetch('http://127.0.0.1:8791/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: args.query,
+            limit: Number(SHARED.config?.semanticLimit ?? 5),
+            min: Number(SHARED.config?.semanticMin ?? 0.45),
+            exclude: r.items.map((i) => i.claimId),
+          }),
+          signal: AbortSignal.timeout(1500),
+        });
+        if (resp.ok) {
+          const j = await resp.json();
+          semantic = Array.isArray(j.hits) ? j.hits : [];
+        }
+      } catch {
+        semantic = [];
+      }
       // 你问的那句话，就是下次的线索。学在「找得到」的那一次上：
       // 找不到时没有对象可挂，硬编一条就是编造。
       if (learnHintsOn) {
@@ -1463,15 +1535,26 @@ ${lines.join(String.fromCharCode(10))}`;
       } catch (err) {
         hookLog(err, 'mark recall usage failed');
       }
+      const semBlock = semantic.length
+        ? '\n\n**语义命中（换个说法也对得上）**\n' +
+          semantic
+            .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
+            .join('\n')
+        : '';
       return {
         skipped: r.skipped,
         reason: r.admission?.reason,
         route: r.route?.reason ?? null,
         outline: r.outline?.nodes?.map((n) => n.title) ?? [],
         items: r.items.map((i) => ({ id: i.claimId.slice(0, 8), level: i.level, text: i.text })),
+        semantic: semantic.map((h) => ({
+          id: String(h.id || '').slice(0, 8),
+          score: Number(Number(h.score).toFixed(2)),
+          text: String(h.text || '').slice(0, 80),
+        })),
         pointers: r.pointers.map((p) => p.title),
         usedTokens: r.usedTokens,
-        rendered: render(r, { policy }),
+        rendered: render(r, { policy }) + semBlock,
       };
     },
   });
