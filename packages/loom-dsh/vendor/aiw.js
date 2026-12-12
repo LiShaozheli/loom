@@ -257,7 +257,8 @@ export function contentKey(text) {
 export function unigrams(text) {
   const s = String(text ?? '').replace(QUERY_STOP, ' ');
   const out = new Set();
-  for (const run of s.matchAll(/[\p{Script=Han}]+/gu)) for (const ch of run[0]) out.add(ch);
+  for (const run of s.matchAll(/[\p{Script=Han}]+/gu))
+    for (const ch of run[0]) if (!STOP_CHARS.has(ch)) out.add(ch);
   return [...out];
 }
 

@@ -95,6 +95,7 @@ export function scoreClaim(claim, route) {
   const core = `${coreNoHints} ${claim.hints ?? ''}`;
   const full = `${core} ${claim.body ?? ''}`;
   const lexCore = cosineBigram(route.query ?? '', core);
+  const lexOwn = cosineBigram(route.query ?? '', coreNoHints);
   const lexEff = hintEcho >= 0.75 ? lexCore * 0.5 : lexCore;
   const entHits = route.entities.length
     ? route.entities.filter((e) => full.toLowerCase().includes(e.toLowerCase())).length /
@@ -111,6 +112,10 @@ export function scoreClaim(claim, route) {
   //             原文越长越容易蹭到，实测判空率会被打下来（64% → 41%）。
   //             余弦在分母里带上了文档长度，长原文自动被折价。
   //   排第几——  可以看原文。FTS 本来就是靠原文找到的，排序不用它等于白找。
+  // 只靠回声、自己一个字都不沾的条目，别让它进候选——它证明的只是「这句话被搜到过」。
+  // 真正靠换个说法的线索找到的（lexOwn/uniOwn 也有分）照旧保留，那是它的价值。
+  if (hintEcho >= 0.75 && lexOwn === 0 && entHits === 0 && uniOwn === 0) return 0;
+
   //「该不该答」和「排第几」分开：门槛仍看原始证据（靠线索找到的也算找到了，
   // 只是不配排在前面），排序才用打了折的 lexEff。
   if (lexCore === 0 && entHits === 0 && uni === 0) return 0;
