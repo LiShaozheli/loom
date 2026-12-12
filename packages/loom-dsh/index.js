@@ -1358,6 +1358,42 @@ ${lines.join(String.fromCharCode(10))}`;
         // 手写一条重复的也算重复：同一个意思留两条，召回时必然出现两遍
         // 顺带取回「像但没合并」的旧条：若是同一件事的旧说法，得由调用方顶掉
         near = absorb(r.claim).adjacent ?? [];
+        // 写透：新记忆立刻补向量，否则语义召回会随着新写入变陈。
+        // 向量由本地服务算，落库由 node 自己写——`.dsh/loom` 对 python 是只读的
+        // （DSH 把记忆库挡在沙箱外面），所以 /index 那条路走不通。
+        try {
+          void (async () => {
+            const resp = await fetch('http://127.0.0.1:8791/embed', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                texts: [`${r.claim.title ? r.claim.title + '：' : ''}${r.claim.aiw}`],
+              }),
+              signal: AbortSignal.timeout(2500),
+            });
+            if (!resp.ok) return;
+            const vec = (await resp.json())?.vecs?.[0];
+            if (!Array.isArray(vec) || vec.length !== 512) return;
+            const { DatabaseSync } = await import('node:sqlite');
+            const p =
+              config.dbPath && String(config.dbPath).trim()
+                ? String(config.dbPath)
+                : path.join(process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh'), 'loom', 'loom.db');
+            const db = new DatabaseSync(p);
+            db.prepare(
+              'INSERT OR REPLACE INTO claim_vec(claim_id, dim, vec, model, updated_at) VALUES(?,?,?,?,?)'
+            ).run(
+              r.claim.id,
+              vec.length,
+              Buffer.from(new Float32Array(vec).buffer),
+              'bge-small-zh-v1.5',
+              Date.now()
+            );
+            db.close();
+          })().catch(() => {});
+        } catch {
+          /* 忽略：向量是增强，不是写入的前置条件 */
+        }
       }
       return {
         ok: r.ok,
@@ -1536,7 +1572,7 @@ ${lines.join(String.fromCharCode(10))}`;
         hookLog(err, 'mark recall usage failed');
       }
       const semBlock = semantic.length
-        ? '\n\n**语义命中（换个说法也对得上）**\n' +
+        ? '**【先看】语义命中（换个说法也对得上）**\n' +
           semantic
             .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
             .join('\n')
@@ -1554,7 +1590,7 @@ ${lines.join(String.fromCharCode(10))}`;
         })),
         pointers: r.pointers.map((p) => p.title),
         usedTokens: r.usedTokens,
-        rendered: render(r, { policy }) + semBlock,
+        rendered: semBlock ? semBlock + '\n\n' + render(r, { policy }) : render(r, { policy }),
       };
     },
   });
