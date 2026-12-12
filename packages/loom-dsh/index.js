@@ -1571,8 +1571,11 @@ ${lines.join(String.fromCharCode(10))}`;
       } catch (err) {
         hookLog(err, 'mark recall usage failed');
       }
+      const strong = Number(semantic[0]?.score ?? 0) >= 0.55;
       const semBlock = semantic.length
-        ? '**【先看】语义命中（换个说法也对得上）**\n' +
+        ? (strong
+            ? '**【先看】语义命中（换个说法也对得上）**\n'
+            : '**语义命中（分数偏低，只作参考）**\n') +
           semantic
             .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
             .join('\n')
@@ -1590,7 +1593,10 @@ ${lines.join(String.fromCharCode(10))}`;
         })),
         pointers: r.pointers.map((p) => p.title),
         usedTokens: r.usedTokens,
-        rendered: semBlock ? semBlock + '\n\n' + render(r, { policy }) : render(r, { policy }),
+        rendered:
+          semBlock && strong
+            ? semBlock + '\n\n' + render(r, { policy })
+            : render(r, { policy }) + (semBlock ? '\n' + semBlock : ''),
       };
     },
   });
