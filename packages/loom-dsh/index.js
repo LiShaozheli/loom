@@ -1495,8 +1495,8 @@ ${lines.join(String.fromCharCode(10))}`;
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             query: args.query,
-            limit: Number(SHARED.config?.semanticLimit ?? 5),
-            min: Number(SHARED.config?.semanticMin ?? 0.45),
+            limit: Number(SHARED.config?.semanticLimit ?? 4),
+            min: Number(SHARED.config?.semanticMin ?? 0.5),
             exclude: r.items.map((i) => i.claimId),
           }),
           signal: AbortSignal.timeout(1500),
