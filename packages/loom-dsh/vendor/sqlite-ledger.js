@@ -629,19 +629,31 @@ export class SqliteLedger {
   }
 
   /** 文档检索：与 claim 同一套 bigram + OR + bm25 */
-  searchDocs(query, { limit = 5 } = {}) {
+  searchDocs(query, { limit = 5, minLen = 0, minOverlap = 0 } = {}) {
     const terms = contentBigrams(query).split(' ').filter(Boolean);
     if (!terms.length) return [];
     const expr = terms.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
     const match = `bg:(${expr}) OR title:(${expr})`;
     try {
-      return this.db
+      const rows = this.db
         .prepare(
           `SELECT d.* FROM doc_fts f JOIN doc d ON d.rowid = f.rowid
-           WHERE doc_fts MATCH ? AND d.cold = 0 ORDER BY bm25(doc_fts) LIMIT ?`
+           WHERE doc_fts MATCH ? AND d.cold = 0 AND length(d.body) >= ? ORDER BY bm25(doc_fts) LIMIT ?`
         )
-        .all(match, limit)
-        .map((r) => ({
+        .all(match, minLen, limit * 4);
+      // BM25 的 OR 检索只要命中一个 bigram 就算候选，短问句会把不相关的长文全带进来。
+      // 用「查询 bigram 被覆盖的比例」再筛一遍，比调 bm25 阈值稳。
+      const scored = rows.map((r) => {
+        const hay = `${r.title ?? ''}\n${r.body ?? ''}`;
+        let hit = 0;
+        for (const t of terms) if (hay.includes(t)) hit += 1;
+        return { r, overlap: hit / terms.length };
+      });
+      return scored
+        .filter((s) => s.overlap >= minOverlap)
+        .sort((a, b) => b.overlap - a.overlap)
+        .slice(0, limit)
+        .map(({ r }) => ({
           id: r.id,
           title: r.title,
           body: r.body,

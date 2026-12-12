@@ -1571,6 +1571,37 @@ ${lines.join(String.fromCharCode(10))}`;
       } catch (err) {
         hookLog(err, 'mark recall usage failed');
       }
+      // 长文档也进召回：断言只有一句话，真正的答案常常躺在 doc 里（库里 79 篇一直没人查）。
+      let docs = [];
+      try {
+        docs = [];
+      } catch (err) {
+        hookLog(err, 'searchDocs failed');
+        docs = [];
+      }
+      // 语义命中里混着长文档（id 前缀 doc:）：文档是长文，不该挤掉一句话的结论，
+      // 单独列成「相关笔记」，只在分数够高时出现。
+      const docHits = semantic.filter((h) => String(h.id || '').startsWith('doc:'));
+      semantic = semantic.filter((h) => !String(h.id || '').startsWith('doc:') && h.kind !== 'story');
+      if (docHits.length) {
+        docs = docHits
+          .filter((h) => Number(h.score) >= 0.45)
+          .slice(0, 2)
+          .map((h) => {
+            const text = String(h.text || '');
+            // 文档的 text 是「标题：正文」，标题自己也可能带冒号，所以优先按标题原文切。
+            if (h.title && text.startsWith(String(h.title))) {
+              const rest = text.slice(String(h.title).length).replace(/^：/, '');
+              return { id: h.id, title: String(h.title), body: rest };
+            }
+            const cut = text.indexOf('：');
+            return {
+              id: h.id,
+              title: h.title || (cut > 0 ? text.slice(0, cut) : text.slice(0, 24)),
+              body: cut > 0 ? text.slice(cut + 1) : text,
+            };
+          });
+      }
       const strong = Number(semantic[0]?.score ?? 0) >= 0.55;
       const semBlock = semantic.length
         ? (strong
@@ -1580,6 +1611,17 @@ ${lines.join(String.fromCharCode(10))}`;
             .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
             .join('\n')
         : '';
+      const docBlock = docs.length
+        ? '**相关笔记（长文，库里已存）**\n' +
+          docs
+            .map((d) => `- ${d.title}（${String(d.body || '').replace(/\s+/g, ' ').slice(0, 60)}…）`)
+            .join('\n')
+        : '';
+      const bodyText = render(r, { policy });
+      const renderedText =
+        semBlock && strong
+          ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
+          : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n' + semBlock : '');
       return {
         skipped: r.skipped,
         reason: r.admission?.reason,
@@ -1592,11 +1634,9 @@ ${lines.join(String.fromCharCode(10))}`;
           text: String(h.text || '').slice(0, 80),
         })),
         pointers: r.pointers.map((p) => p.title),
+        docs: docs.map((d) => ({ id: String(d.id).slice(0, 8), title: d.title })),
         usedTokens: r.usedTokens,
-        rendered:
-          semBlock && strong
-            ? semBlock + '\n\n' + render(r, { policy })
-            : render(r, { policy }) + (semBlock ? '\n' + semBlock : ''),
+        rendered: renderedText,
       };
     },
   });
