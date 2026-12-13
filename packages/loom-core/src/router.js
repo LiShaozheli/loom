@@ -9,6 +9,9 @@ import { identifiers, bigrams, contentBigrams, unigrams } from './aiw.js';
 
 const COMMON_BIGRAMS = new Set(['路径','上次','那个','这个','时候','现在','可以','什么','怎么','一个','我们','他们','不是']);
 
+// 不会因为「旧」而失效的类型：规矩/红线/偏好/环境。
+const DURABLE_KINDS = new Set(['rule', 'pref', 'env']);
+
 const KIND_HINTS = [
   ['pref', /喜欢|偏好|习惯|不喜欢|倾向|希望/],
   ['rule', /必须|禁止|不能|不要|红线|规矩|务必/],
@@ -152,6 +155,16 @@ export function scoreClaim(claim, route) {
     // 撞上的若全是套话词（「路径」「上次」），证明不了是同一件事；
     // 撞上「录播」这种实词就还是线索，别一棍子打死。
     if (_shared.length < 2 && _shared.every((g) => COMMON_BIGRAMS.has(g))) return 0;
+  }
+  // 时间衰减：同一句事实放久了更难被想起（唐国梁那套 BM25 7:3 + 30 天半衰的简化版）。
+  // 规矩、偏好、环境这类「不会因为旧而失效」的条目不衰减——把红线按年龄压下去是错的。
+  const DECAY_DAYS = Number(process.env.LOOM_DECAY_DAYS ?? 180);
+  // validFrom 为 0/缺失时不能当成「1970 年的记忆」：那样 exp(-∞) 会把整条压成 0，
+  // 测试库里刚插入的条就是这样凭空消失的（recall.test.js:95 抓到）。
+  const _vf = Number(claim.validFrom);
+  if (DECAY_DAYS > 0 && !DURABLE_KINDS.has(claim.kind) && _vf > 1e12) {
+    const ageDays = (Date.now() - _vf) / 86400000;
+    if (ageDays > 0) score *= Math.exp((-ageDays * Math.LN2) / DECAY_DAYS);
   }
   if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) {
     // 只靠一个词（「一段」「音乐」）对上的原话，不算相关：问剪歌却回一句
