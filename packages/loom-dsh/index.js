@@ -1525,6 +1525,7 @@ ${lines.join(String.fromCharCode(10))}`;
       // 语义召回：字面检索换一种说法就漏（「没认出来的歌」找不到「未识别片段」）。
       // 本地向量服务在 127.0.0.1:8791，没起或超时就静默退回纯字面，不影响主流程。
       let semantic = [];
+      let semanticDown = false;
       try {
         const resp = await fetch('http://127.0.0.1:8791/search', {
           method: 'POST',
@@ -1542,13 +1543,18 @@ ${lines.join(String.fromCharCode(10))}`;
           semantic = Array.isArray(j.hits) ? j.hits : [];
         }
       } catch {
+        semanticDown = true;
         semantic = [];
       }
       // 你问的那句话，就是下次的线索。学在「找得到」的那一次上：
       // 找不到时没有对象可挂，硬编一条就是编造。
       if (learnHintsOn) {
         try {
-          for (const it of r.items) {
+          // 只学第一名。以前是把这次的问题写进**每一条**返回结果的线索里，
+          // 于是「剪得比歌长」这句话被四首不相干的规矩各记了一遍，下一轮
+          // 它们又靠「自己身上那句话」挤回前排（实测 0.47 的假重合）。
+          // 被取出来的搭子没有资格证明「我靠这句话被找到」。
+          for (const it of r.items.slice(0, 1)) {
             const c = ledger.get(it.claimId);
             if (!c) continue;
             const merged = learnHints(c, args.query);
@@ -1582,7 +1588,18 @@ ${lines.join(String.fromCharCode(10))}`;
       // 语义命中里混着长文档（id 前缀 doc:）：文档是长文，不该挤掉一句话的结论，
       // 单独列成「相关笔记」，只在分数够高时出现。
       const docHits = semantic.filter((h) => String(h.id || '').startsWith('doc:'));
-      semantic = semantic.filter((h) => !String(h.id || '').startsWith('doc:') && h.kind !== 'story');
+      // 已经在热块里念过的，不要在下面再念一遍：bge-small 对「具体的东西」
+      // 「规矩」这类通用句式打分虚高，实测它把「评论第一句要具体」在
+      // 「剪得比歌长怎么知道剪错」这种问句上算成 0.76 顶到最前。
+      // 判断方式很笨但可靠：这条正文的前 24 字已经出现在这轮的热块里。
+      const hotStr = hotText(exec?.agent?.id) || '';
+      const semanticBefore = semantic.length;
+      semantic = semantic.filter(
+        (h) =>
+          !String(h.id || '').startsWith('doc:') &&
+          h.kind !== 'story' &&
+          !(h.text && hotStr.includes(String(h.text).slice(0, 24)))
+      );
       if (docHits.length) {
         docs = docHits
           .filter((h) => Number(h.score) >= 0.45)
@@ -1613,6 +1630,8 @@ ${lines.join(String.fromCharCode(10))}`;
             .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
             .join('\n')
         : '';
+      // 语义本来是能召到的，但每条都已经在热块里了：说一声，免得你以为库里没这条。
+      const onlyInHot = semanticBefore > 0 && semantic.length === 0 && docs.length === 0;
       const docBlock = docs.length
         ? '**相关笔记（长文，库里已存）**\n' +
           docs
@@ -1620,10 +1639,16 @@ ${lines.join(String.fromCharCode(10))}`;
             .join('\n')
         : '';
       const bodyText = render(r, { policy });
-      const renderedText =
+      const notes = [];
+      if (onlyInHot) notes.push('**（检索到的相关条目都在本轮热记忆里，不重复了）**');
+      // 服务挂掉时静默退回字面是对的，但别让「空」看起来像「库里没有」。
+      if (semanticDown) notes.push('（语义召回这次没跑：本地向量服务没连上，上面的字面结果照样可用）');
+      const hotNote = notes.join(' ');
+      const baseText =
         semBlock && strong
           ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
           : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n' + semBlock : '');
+      const renderedText = hotNote ? baseText + '\n' + hotNote : baseText;
       return {
         skipped: r.skipped,
         reason: r.admission?.reason,

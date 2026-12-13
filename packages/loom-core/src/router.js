@@ -138,7 +138,12 @@ export function scoreClaim(claim, route) {
   const pastish = /上次|之前|当时|那次|我们|一起|记得|说过|你说|跟我说|答应|你自己|可以自己/.test(
     route.query ?? ''
   );
-  if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) score *= 0.7;
+  if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) {
+    // 只靠一个词（「一段」「音乐」）对上的原话，不算相关：问剪歌却回一句
+    // 「我要给你唱首歌」，就是这一条在作怪。往事的问句不在此列。
+    if (lexOwn < 0.1 && entHits === 0) return 0;
+    score *= 0.7;
+  }
   return score;
 }
 
