@@ -1604,6 +1604,9 @@ ${lines.join(String.fromCharCode(10))}`;
           h.kind !== 'story' &&
           !(h.text && hotStr.includes(String(h.text).slice(0, 24)))
       );
+      // 阈值放到 0.35 是为了别漏真命中，但 0.45–0.55 这一段几乎全是「同主题不同事」：
+      // 问录播路径，它给「QQ 语音条走 OneBot」。展示层只留 0.55 以上，最多两条。
+      semantic = semantic.filter((h) => Number(h.score) >= 0.55).slice(0, 2);
       if (docHits.length) {
         docs = docHits
           .filter((h) => Number(h.score) >= 0.45)
