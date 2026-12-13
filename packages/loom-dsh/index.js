@@ -1604,9 +1604,11 @@ ${lines.join(String.fromCharCode(10))}`;
           h.kind !== 'story' &&
           !(h.text && hotStr.includes(String(h.text).slice(0, 24)))
       );
+      const semanticAfterDedupe = semantic.length;
       // 阈值放到 0.35 是为了别漏真命中，但 0.45–0.55 这一段几乎全是「同主题不同事」：
       // 问录播路径，它给「QQ 语音条走 OneBot」。展示层只留 0.55 以上，最多两条。
-      const semanticAfterDedupe = semantic.length;
+      // 必须放在 semBlock 之前筛，否则上面那行注释骗人。
+      semantic = semantic.filter((h) => Number(h.score) >= 0.55).slice(0, 2);
       if (docHits.length) {
         docs = docHits
           .filter((h) => Number(h.score) >= 0.45)
@@ -1641,7 +1643,6 @@ ${lines.join(String.fromCharCode(10))}`;
       // 只有「去重后本来就一条不剩」才算都在热记忆里；被分数门槛筛掉是另一回事，
       // 不能拿「已在热块」去解释（那句提示会骗人）。
       const onlyInHot = semanticBefore > 0 && semanticAfterDedupe === 0 && docs.length === 0;
-      semantic = semantic.filter((h) => Number(h.score) >= 0.55).slice(0, 2);
       const docBlock = docs.length
         ? '**相关笔记（长文，库里已存）**\n' +
           docs
