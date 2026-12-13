@@ -7,6 +7,8 @@
 
 import { identifiers, bigrams, contentBigrams, unigrams } from './aiw.js';
 
+const COMMON_BIGRAMS = new Set(['路径','上次','那个','这个','时候','现在','可以','什么','怎么','一个','我们','他们','不是']);
+
 const KIND_HINTS = [
   ['pref', /喜欢|偏好|习惯|不喜欢|倾向|希望/],
   ['rule', /必须|禁止|不能|不要|红线|规矩|务必/],
@@ -143,11 +145,13 @@ export function scoreClaim(claim, route) {
   // 一个通用二元词（「路径」「上次」）就够进候选：问「录播路径在哪个盘」，
   // 命中的是讲「路径开头标题截断」的 bug 记录；单看 unigram 重合它还有 0.42，
   // 所以只认内容二元词：长问句至少同时撞上两个，才算相关。
-  if (lexOwn < 0.15 && entHits === 0 && contentBigrams(route.query ?? '').length >= 4) {
-    const _cBig = new Set(contentBigrams(coreNoHints));
-    let _shared = 0;
-    for (const g of contentBigrams(route.query ?? '')) if (_cBig.has(g)) _shared++;
-    if (_shared < 2) return 0;
+  const _qBigs = contentBigrams(route.query ?? '').split(' ').filter(Boolean);
+  if (lexOwn < 0.15 && entHits === 0 && _qBigs.length >= 4) {
+    const _cBig = new Set(contentBigrams(coreNoHints).split(' ').filter(Boolean));
+    const _shared = _qBigs.filter((g) => _cBig.has(g));
+    // 撞上的若全是套话词（「路径」「上次」），证明不了是同一件事；
+    // 撞上「录播」这种实词就还是线索，别一棍子打死。
+    if (_shared.length < 2 && _shared.every((g) => COMMON_BIGRAMS.has(g))) return 0;
   }
   if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) {
     // 只靠一个词（「一段」「音乐」）对上的原话，不算相关：问剪歌却回一句
