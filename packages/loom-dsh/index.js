@@ -1533,7 +1533,7 @@ ${lines.join(String.fromCharCode(10))}`;
           body: JSON.stringify({
             query: args.query,
             limit: Number(SHARED.config?.semanticLimit ?? 4),
-            min: Number(SHARED.config?.semanticMin ?? 0.5),
+            min: Number(SHARED.config?.semanticMin ?? 0.35), // CPU 上同一批问句首名 0.4–0.9，0.5 会白白丢一半
             exclude: r.items.map((i) => i.claimId),
           }),
           signal: AbortSignal.timeout(1500),

@@ -140,6 +140,16 @@ export function scoreClaim(claim, route) {
   const pastish = /上次|之前|当时|那次|我们|一起|记得|说过|你说|跟我说|答应|你自己|可以自己/.test(
     route.query ?? ''
   );
+  // 一个通用二元词（「路径」「上次」）就够进候选，这是今天那两条噪声的来源：
+  // 问「录播路径在哪个盘」，命中的是一条讲「路径开头标题截断」的 bug 记录。
+  // 长问句（≥4 个内容二元词）只共享一个词，不算相关。
+  const _qBig = contentBigrams(route.query ?? '');
+  if (!claim.hints && lexOwn < 0.15 && entHits === 0 && uniOwn < 0.4 && _qBig.length >= 4) {
+    const _cBig = new Set(contentBigrams(coreNoHints));
+    let _shared = 0;
+    for (const g of _qBig) if (_cBig.has(g)) _shared++;
+    if (_shared < 2) return 0;
+  }
   if (claim.kind === 'story' && !route.kinds.includes('story') && !pastish) {
     // 只靠一个词（「一段」「音乐」）对上的原话，不算相关：问剪歌却回一句
     // 「我要给你唱首歌」，就是这一条在作怪。往事的问句不在此列。
