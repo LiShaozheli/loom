@@ -1555,6 +1555,10 @@ ${lines.join(String.fromCharCode(10))}`;
           // 它们又靠「自己身上那句话」挤回前排（实测 0.47 的假重合）。
           // 被取出来的搭子没有资格证明「我靠这句话被找到」。
           for (const it of r.items.slice(0, 1)) {
+            // 只有「凭本事找到」的第一名才配学这句问法。分数很低的（靠线索、
+            // 靠回声、靠套话撞上的）学进去就成了自我确认：下一轮它凭这句话
+            // 又排第一（实测把「我要给你唱首歌」钉在「剪得比歌长」的问题上）。
+            if (!(Number(it.score) >= 0.4)) continue;
             const c = ledger.get(it.claimId);
             if (!c) continue;
             const merged = learnHints(c, args.query);
