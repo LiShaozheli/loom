@@ -34,7 +34,7 @@ import {
   SEED_PROMOTE_AT,
 } from './vendor/seeds.js';
 import { pickQuotes } from './vendor/quotes.js';
-import { findDuplicates, findAdjacent } from './vendor/merge.js';
+import { findDuplicates, findAdjacent, similarity } from './vendor/merge.js';
 import { freshnessOf, findContradictions } from './vendor/freshness.js';
 import { messageText, messageKey } from './vendor/archive.js';
 import { runLoomCommand } from './vendor/command.js';
@@ -1072,9 +1072,26 @@ ${lines.join(String.fromCharCode(10))}`;
         aiw: claim.aiw,
         kind: claim.kind ?? 'fact',
       });
+      // P3：写入时自动连边——跟库里最相近的至多 2 条旧记忆连 semantic 边，权重是 bigram Dice。
+      // 只连边不合并（合并有独立阈值）；这样 recall/related 以后能顺着关系走，不用全靠手连。
+      const linked = [];
+      try {
+        const poolAll = ledger.active().filter((c) => c && c.id !== claim.id && c.aiw && c.kind !== 'state');
+        const cand = poolAll
+          .map((c) => ({ id: c.id, score: similarity(c.aiw, claim.aiw) }))
+          .filter((x) => x.score >= 0.3)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 2);
+        for (const x of cand) {
+          const e = ledger.link(claim.id, x.id, { type: 'semantic', weight: Number(x.score.toFixed(3)) });
+          if (e) linked.push({ id: x.id.slice(0, 8), score: Number(x.score.toFixed(2)) });
+        }
+      } catch (err) {
+        hookLog(err, 'auto-link failed');
+      }
       // 落了新记忆：热块下次取用前重算一次（之后继续冻结）
       markHotDirty();
-      return { merged: dups, stale, adjacent };
+      return { merged: dups, stale, adjacent, linked };
     } catch (err) {
       hookLog(err);
       return { merged: [], stale: [], adjacent: [] };
@@ -1683,6 +1700,7 @@ ${lines.join(String.fromCharCode(10))}`;
         ...(freshnessOf(line).snapshot ? { validUntil: Date.now() + freshnessOf(line).ttlMs } : {}),
       });
       let near = [];
+      let linked = [];
       if (r.ok) {
         epoch = chronicle.currentEpoch({ everyDays: epochDays });
         chronicle.append(epoch, {
@@ -1693,7 +1711,9 @@ ${lines.join(String.fromCharCode(10))}`;
         });
         // 手写一条重复的也算重复：同一个意思留两条，召回时必然出现两遍
         // 顺带取回「像但没合并」的旧条：若是同一件事的旧说法，得由调用方顶掉
-        near = absorb(r.claim).adjacent ?? [];
+        const absorbed = absorb(r.claim);
+        near = absorbed.adjacent ?? [];
+        linked = absorbed.linked ?? [];
         // 写透：新记忆立刻补向量，否则语义召回会随着新写入变陈。
         // 向量由本地服务算，落库由 node 自己写——`.dsh/loom` 对 python 是只读的
         // （DSH 把记忆库挡在沙箱外面），所以 /index 那条路走不通。
@@ -1759,6 +1779,7 @@ ${lines.join(String.fromCharCode(10))}`;
               note: '这几条像但不是重复；若是同一件事的旧说法，用 memory_supersede 顶掉它',
             }
           : {}),
+        ...(linked.length ? { linked } : {}),
       };
     },
   });
@@ -2024,6 +2045,32 @@ ${lines.join(String.fromCharCode(10))}`;
             .map((d) => `- ${d.title}（${String(d.body || '').replace(/\s+/g, ' ').slice(0, 60)}…）`)
             .join('\n')
         : '';
+      // P3.3 图扩展：顺着自动连边/手工连边，从字面头部跳 1 步拿最多 2 条邻居，去重后附在最后。
+      let graph = [];
+      try {
+        const seenG = new Set([
+          ...r.items.map((i) => String(i.claimId)),
+          ...semantic.map((h) => String(h.id || '')),
+          ...docs.map((d) => String(d.id || '')),
+        ]);
+        for (const seed of r.items.slice(0, 2)) {
+          for (const nb of ledger.related(seed.claimId, { depth: 1 })) {
+            const cid = String(nb.id || '');
+            if (!cid || seenG.has(cid)) continue;
+            seenG.add(cid);
+            const c = ledger.get(cid);
+            if (!c || !c.aiw || c.cold) continue;
+            graph.push({ id: cid.slice(0, 8), type: nb.type, distance: nb.distance, text: String(c.aiw).slice(0, 70) });
+            if (graph.length >= 2) break;
+          }
+          if (graph.length >= 2) break;
+        }
+      } catch (err) {
+        hookLog(err, 'graph expansion failed');
+      }
+      const graphBlock = graph.length
+        ? '**顺着关系找到的（图扩展）**\n' + graph.map((g) => `- ${g.text}（${g.type}）`).join('\n')
+        : '';
       const bodyText = render(r, { policy });
       const notes = [];
       if (onlyInHot) notes.push('**（检索到的相关条目都在本轮热记忆里，不重复了）**');
@@ -2033,7 +2080,8 @@ ${lines.join(String.fromCharCode(10))}`;
       const baseText = semFirst
         ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
         : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n\n' + semBlock : '');
-      const renderedText = hotNote ? baseText + '\n' + hotNote : baseText;
+      const withGraph = baseText + (graphBlock ? '\n\n' + graphBlock : '');
+      const renderedText = hotNote ? withGraph + '\n' + hotNote : withGraph;
       return {
         skipped: r.skipped,
         reason: r.admission?.reason,
@@ -2047,6 +2095,7 @@ ${lines.join(String.fromCharCode(10))}`;
         })),
         pointers: r.pointers.map((p) => p.title),
         docs: docs.map((d) => ({ id: String(d.id).slice(0, 8), title: d.title })),
+        ...(graph.length ? { graph } : {}),
         usedTokens: r.usedTokens,
         rendered: renderedText,
       };
