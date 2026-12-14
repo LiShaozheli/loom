@@ -1,7 +1,7 @@
 {
   "meta": {
     "note": "库里没有答案的问句（abstain）。只要 memory_recall 返回了可见条目就算误答。2026-12-14 建。",
-    "count": 13
+    "count": 30
   },
   "cases": [
     { "id": "A01", "abstain": true, "query": "我的护照号码是多少？" },
@@ -16,6 +16,23 @@
     { "id": "A10", "abstain": true, "query": "量子色动力学里的渐近自由怎么证明？" },
     { "id": "A11", "abstain": true, "query": "我每天吃几次降压药？" },
     { "id": "A12", "abstain": true, "query": "我上一次去杭州住在哪个酒店？" },
-    { "id": "A13", "abstain": true, "query": "上个月我们聊的基金收益率是多少？" }
+    { "id": "A13", "abstain": true, "query": "上个月我们聊的基金收益率是多少？" },
+    { "id": "A14", "abstain": true, "query": "第一次世界大战是哪一年结束的？" },
+    { "id": "A15", "abstain": true, "query": "我姐姐家的狗叫什么名字？" },
+    { "id": "A16", "abstain": true, "query": "我上次体检的血糖是多少？" },
+    { "id": "A17", "abstain": true, "query": "我最喜欢看的电影导演是谁？" },
+    { "id": "A18", "abstain": true, "query": "我们上次去成都吃的那家火锅叫什么？" },
+    { "id": "A19", "abstain": true, "query": "我的工位在几楼？" },
+    { "id": "A20", "abstain": true, "query": "我高中班主任叫什么名字？" },
+    { "id": "A21", "abstain": true, "query": "今年春节我打算去哪里旅游？" },
+    { "id": "A22", "abstain": true, "query": "我家的WiFi密码是多少？" },
+    { "id": "A23", "abstain": true, "query": "我常去的那家咖啡店办卡多少钱？" },
+    { "id": "A24", "abstain": true, "query": "我小学同桌现在在哪工作？" },
+    { "id": "A25", "abstain": true, "query": "你知道我舅舅的电话号码吗？" },
+    { "id": "A26", "abstain": true, "query": "我最讨厌吃的水果是什么？" },
+    { "id": "A27", "abstain": true, "query": "我上个月买的基金赚了多少钱？" },
+    { "id": "A28", "abstain": true, "query": "我办公室的门禁卡号是多少？" },
+    { "id": "A29", "abstain": true, "query": "我孩子的生日是哪天？" },
+    { "id": "A30", "abstain": true, "query": "我去年看的演唱会门票多少钱？" }
   ]
 }
