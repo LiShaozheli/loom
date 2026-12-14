@@ -1,0 +1,21 @@
+# LOOM 公开发布清单（P6）
+
+> 状态：2026-12-15 起步。**只做准备，未执行 npm publish / 插件市场上架**——那一步需要用户确认与 npm 凭据。
+
+## 已就绪
+- 暂存发布包：`npm run release:stage` → 生成 `dist/loom-memory-dsh/`（含 README、package.json、vendor、locale、icon）。
+- 暂定公开发布包名：`loom-memory-dsh`（npm 上 `loom-memory` 已被占用 0.1.2，不能覆盖）；版本 `1.0.0-rc.1`，`private: false`，MIT。
+- `npm pack --dry-run` 通过：46 files / packed 155.4 kB / unpacked 443.7 kB。
+- live profile 仍使用本地 `packages/loom-dsh`（包名 loom-memory，经 link 安装），暂存发布包不会影响它。
+
+## 公开发布前必须做（待办）
+- [ ] 隐私审计：记忆库/原文归档是个人数据，发布包不得包含任何 `~/.dsh` 内容、token、密钥、个人路径示例；导出/导入默认脱敏。
+- [ ] 独立环境安装演练：`dsh plugin --profile <新profile> add <tarball>`，首次启动零报错；README 安装命令按 DSH 0.3 实际 CLI 核对。
+- [ ] 与 DSH 0.3 的注入/面板字段回归（memory_diag + memory_verify + 三问 recall 冒烟）。
+- [ ] 英文 README / 限制声明 / 评测方法可复现；公开 benchmark 表。
+- [ ] 依赖与 license 核对（vendor 全部自有 MIT；无加密功能）。
+- [ ] 版本 tag、CHANGELOG、npm publish（需要用户提供/确认凭据）→ 插件市场上架。
+
+## 当前能力快照
+- 测试 449/449 绿；eval：自出 50 题 94.0/98.0/0.965，真实 30 题 83.3/96.7/0.908（visible 30/30），多跳 20 题 95.0/95.0/0.963，abstain 30 题 0 误答。
+- 功能：L0 原文哈希链、L1 SQLite FTS5+AI文 闸门、语义召回（可换后端）、热注入分段（含核心记忆块 kind=core）、关系边（双时态有效窗）、实体表、夜间 tidy 计划任务、面板/导出/导入/自检。
