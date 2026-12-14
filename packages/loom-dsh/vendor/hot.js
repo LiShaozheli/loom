@@ -300,7 +300,12 @@ export function buildAgedBlock(claims, opts = {}) {
   const due = [];
   const rest = [];
   for (const c of pool) {
-    const d = dueOn ? dueInDays(String(c.aiw), now) : null;
+    // 「日期开头」只对 open（待办）成立；decision/proc 常常是「某年某月某日做了某事」的记录，
+    // 把 dated 记录当到期任务会每天喊「今天到期」。decision/proc 只有显式写了
+    // 截止/到期/deadline/交付/之前 这类字眼才算到期提醒。
+    const d0 = dueOn ? dueInDays(String(c.aiw), now) : null;
+    const explicitDeadline = /(截止|到期|deadline|交付|之前|以前|前要)/i.test(String(c.aiw));
+    const d = d0 !== null && (c.kind === 'open' || explicitDeadline) ? d0 : null;
     if (d !== null && d <= leadDays && d >= -overdueDays) due.push({ c, d });
     else rest.push(c);
   }

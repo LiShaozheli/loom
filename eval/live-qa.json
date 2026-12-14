@@ -21,7 +21,7 @@
     { "id": "L15", "query": "壁纸插件之前为什么空白了？", "targets": ["104e656c"] },
     { "id": "L16", "query": "proactive 换成了什么插件？", "targets": ["700036d4"] },
     { "id": "L17", "query": "闲时怎么判断？", "targets": ["63d64a2e", "80ab1d8b"] },
-    { "id": "L18", "query": "zaofan 那个 qqbot 为什么关了？", "targets": ["9c35182e"] },
+    { "id": "L18", "query": "zaofan 那个 qqbot 为什么关了？", "targets": ["6fa25f40"] },
     { "id": "L19", "query": "心跳插件为什么坏过？", "targets": ["d1c84403"] },
     { "id": "L20", "query": "《深海打工鱼》唱了几遍才成？", "targets": ["978f3149"] },
     { "id": "L21", "query": "擅自改切歌那次发生了什么？", "targets": ["54b1b90c"] },
