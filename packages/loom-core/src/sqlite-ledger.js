@@ -671,6 +671,19 @@ export class SqliteLedger {
       .all(q, `%｜${q}｜%`, Date.now());
   }
 
+  /** 在一段文字里找被提到的实体（按 name 或 aliases 里的任一别名，简单包含匹配） */
+  entitiesMentioned(text) {
+    const t = String(text ?? '');
+    if (!t) return [];
+    const rows = this.db.prepare('SELECT * FROM entity').all();
+    const out = [];
+    for (const e of rows) {
+      const names = [e.name, ...String(e.aliases ?? '').split('｜')].map((s) => s.trim()).filter(Boolean);
+      if (names.some((n) => n.length >= 2 && t.includes(n))) out.push(e);
+    }
+    return out;
+  }
+
   // ---------------- 项目文档 ----------------
 
   /**

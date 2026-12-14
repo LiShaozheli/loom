@@ -2080,6 +2080,33 @@ ${lines.join(String.fromCharCode(10))}`;
       const graphBlock = graph.length
         ? '**顺着关系找到的（图扩展）**\n' + graph.map((g) => `- ${g.text}（${g.type}）`).join('\n')
         : '';
+      // P3.4 实体扩展：问句里提到的专名（如「微醺」「大肥鱼」）把挂在它名下的旧记忆带出来，
+      // 哪怕字面和语义都没直接撞上；最多 2 条、和已有结果去重。
+      let entityHits = [];
+      try {
+        const seenEnt = new Set([
+          ...r.items.map((i) => String(i.claimId)),
+          ...semantic.map((h) => String(h.id || '')),
+          ...docs.map((d) => String(d.id || '')),
+          ...graph.map((g) => String(g.id || '')),
+        ]);
+        for (const ent of ledger.entitiesMentioned(args.query)) {
+          for (const c of ledger.claimsOfEntity(ent.name)) {
+            const cid = String(c.id || '');
+            if (!cid || seenEnt.has(cid) || c.cold) continue;
+            seenEnt.add(cid);
+            entityHits.push({ id: cid.slice(0, 8), entity: ent.name, text: String(c.aiw || '').slice(0, 80) });
+            if (entityHits.length >= 2) break;
+          }
+          if (entityHits.length >= 2) break;
+        }
+      } catch (err) {
+        hookLog(err, 'entity expansion failed');
+      }
+      const entityBlock = entityHits.length
+        ? '**提到「' + [...new Set(entityHits.map((h) => h.entity))].join('」「') + '」的旧记忆**\n' +
+          entityHits.map((h) => `- ${h.text}`).join('\n')
+        : '';
       const bodyText = render(r, { policy });
       const notes = [];
       if (onlyInHot) notes.push('**（检索到的相关条目都在本轮热记忆里，不重复了）**');
@@ -2089,7 +2116,7 @@ ${lines.join(String.fromCharCode(10))}`;
       const baseText = semFirst
         ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
         : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n\n' + semBlock : '');
-      const withGraph = baseText + (graphBlock ? '\n\n' + graphBlock : '');
+      const withGraph = baseText + (graphBlock ? '\n\n' + graphBlock : '') + (entityBlock ? '\n\n' + entityBlock : '');
       const renderedText = hotNote ? withGraph + '\n' + hotNote : withGraph;
       return {
         skipped: r.skipped,
@@ -2105,6 +2132,7 @@ ${lines.join(String.fromCharCode(10))}`;
         pointers: r.pointers.map((p) => p.title),
         docs: docs.map((d) => ({ id: String(d.id).slice(0, 8), title: d.title })),
         ...(graph.length ? { graph } : {}),
+        ...(entityHits.length ? { entityHits } : {}),
         usedTokens: r.usedTokens,
         rendered: renderedText,
       };
