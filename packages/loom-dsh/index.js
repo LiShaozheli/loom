@@ -508,6 +508,16 @@ export const Config = Schema
         .min(1)
         .max(3650)
         .default(365),
+      compactionCapture: Schema.boolean()
+        .description(
+          '压缩沉淀：上下文压缩前，把即将被压掉的那一段里站得住的句子落成几条 AI文（摘要要点进沉淀池，你的原话进事实池）'
+        )
+        .default(true),
+      compactionDailyCap: Schema.number()
+        .description('压缩沉淀每天最多写几条（按来源 #压缩 计；0 = 只留开关，不写）')
+        .min(0)
+        .max(50)
+        .default(5),
     })
   : undefined;
 
@@ -574,6 +584,11 @@ export function apply(ctx, config = {}) {
   // 只给材料不生成台词——规则写的开场白误提一次，信任就没了。
   const moodNudgeOn = config.moodNudge !== false;
   const moodMaxAgeDays = Math.max(1, Number(config.moodMaxAgeDays ?? 365));
+  // 压缩沉淀：DSH 的上下文压缩会把旧历史换成一段摘要，摘要没写到的细节就此消失。
+  // 这里在压缩落地的那一刻，把「会被丢掉的那一段」里站得住的句子落成 AI文，
+  // 压缩之后还能靠 memory_recall 取回来。默认开，上限见 compactionDailyCap。
+  const compactionOn = config.compactionCapture !== false;
+  const compactionDailyCap = Math.max(0, Number(config.compactionDailyCap ?? 5));
   const autoCaptureLevel = config.autoCaptureLevel === 'strict' ? 'strict' : 'normal';
   // 学到线索之后再学的开关：默认开
   const learnHintsOn = config.learnHints !== false;
@@ -963,7 +978,13 @@ ${lines.join(String.fromCharCode(10))}`;
             if (!sid) return;
             // 能直接读到工作目录就先记下（省一次 listSessions）；读不到就异步补一次。
             // 新起的群会话可能第一轮还看得见全库，下一轮就正了——比误隔离安全。
-            const directCwd = agent?.cwd ?? agent?.session?.cwd ?? agent?.ctx?.cwd;
+            let directCwd;
+            try {
+              directCwd = agent?.cwd ?? agent?.session?.cwd ?? agent?.ctx?.cwd;
+            } catch {
+              // DSH 0.3 的 cordis 代理：读未声明 inject 的 ctx.cwd 会直接抛，拿不到就交给异步补全。
+              directCwd = undefined;
+            }
             if (directCwd) cwdBySession.set(String(sid), String(directCwd));
             else void refreshCwds();
             const resolveSp = (from) => {
@@ -1058,7 +1079,18 @@ ${lines.join(String.fromCharCode(10))}`;
     }
   };
 
-  const saveCaptured = (raw, kind, sessionId) => {
+  /**
+   * 收下一条自动捕获的内容：文档一定留，claim 能过闸门才留。
+   * @param {string} raw 正文
+   * @param {string} kind fact/pref/rule/story/...
+   * @param {string|null} sessionId 写它的会话
+   * @param {{source?: string, salience?: number, validUntil?: number|null}} [opts]
+   *   压缩沉淀要区分来源（#压缩）才能按天上限计数，也才能把摘要要点放进沉淀池
+   *   （salience 0.4 + 90 天寿命：被再提起才转正，不然每天几条「进度」会把
+   *   「我们之间」和热记忆挤满）。所以这里把写入时的几个可选项留出来，
+   *   而不是在别处再抄一遍 putDoc + chronicle + ingest + absorb。
+   */
+  const saveCaptured = (raw, kind, sessionId, opts = {}) => {
     const content = String(raw ?? '').trim();
     if (!content) return null;
     const doc = ledger.putDoc({
@@ -1074,12 +1106,20 @@ ${lines.join(String.fromCharCode(10))}`;
       epochId: 'ep-live',
       ledger,
       title: makeTitle(content),
-      source: { eventId: sessionId ? `#会话:${String(sessionId).slice(0, 8)}` : '#对话' },
+      source: {
+        eventId: String(
+          opts.source ?? (sessionId ? `#会话:${String(sessionId).slice(0, 8)}` : '#对话')
+        ),
+      },
       sessionId: sessionId ?? null,
+      ...(opts.salience != null ? { salience: Number(opts.salience) } : {}),
       // 带计数单位的句子是一次读数，三天后就是假话：让它自己过期，别等人发现
       ...(freshnessOf(content).snapshot
         ? { validUntil: Date.now() + freshnessOf(content).ttlMs }
         : {}),
+      // 调用方显式给的寿命排在读数之后：沉淀池的 90 天不该被「这条里有 3 个」的
+      // 3 天读数窗口顶掉，反过来也一样。
+      ...(opts.validUntil != null ? { validUntil: opts.validUntil } : {}),
     });
     let claimId = null;
     if (r.ok) {
@@ -1245,6 +1285,288 @@ ${lines.join(String.fromCharCode(10))}`;
     }
   } catch (err) {
     hookLog(err);
+  }
+
+  // ---- 压缩沉淀：把即将被压掉的那一段落成 AI文 ----
+  // 为什么要挂在压缩上：DSH 的压缩会把一段历史换成一句摘要，摘要没写到的细节
+  // 从此只在 L0 原文里躺着，谁也召不回来。压缩前先把「这一段里站得住的句子」
+  // 落进断言层，压缩之后还能用 memory_recall 取到。
+  //
+  // 挂哪个事件：dsh-compaction-basic 的时序是
+  //   compaction/start {compactionId, sourceCommandId?, turn}   ← turn===null 是手动压缩
+  //   →（模型写摘要，可能几秒）
+  //   → compaction/summary {summary, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model}
+  //   → user/message（source = {kind:'compact-checkpoint', compactionId}，替换掉整段面位）
+  //   → compaction/end {compactionId, turn, error?}
+  // 切点不在 start 里 —— 那时还没选范围；真正「会被丢掉的面位节点」是 summary 携带的
+  // shadowedSeqs。所以等 summary，并且在同一个同步回调里把原文读完：替换消息紧跟着
+  // 就是这一条之后追加的，拿着 session 去异步读，读到的已经是压缩后的面位了。
+  // 顺带说明：根本没有 compaction/checkpoint 这个事件（dsh-session 的 known-event-types
+  // 里只有 start / prune / summary / end）。所谓 checkpoint 是那条替换用的 user/message
+  // 的来源标记 compact-checkpoint，不是事件。
+  //
+  // 提炼入口为什么是规则+摘要，而不是另调一次模型：
+  //   1) 这个插件没有模型入口（vendor 里没有 dsh-llm，inject 只有 tools）。要调就得从
+  //      ctx.get('llm') 手搓流式块协议，多一条平时根本验证不了的失败路径；
+  //   2) 压缩刚刚自己花了一次模型调用产出 summary —— 那已经是这一段的模型级提炼。
+  //      再调一次是为同一段话付两遍钱，而且正好发生在刚腾出上下文的那一刻；
+  //   3) 「让模型在压缩前自己 memory_write」结构上做不到：压缩在 agent/pre-step 里
+  //      一口气跑完，start 和 summary 之间没有模型回合，模型没有插话的窗口。
+  // 所以两条现成路径各管一半：你的原话走 pickDurable（就是 live 自动捕获那套规则），
+  // 结论/进度直接取 summary 的文本块（模型刚写好的那份提炼）。落库一律走 saveCaptured
+  // —— 写入路径只有一条，闸门、去重、热块刷新都跟着走，这里不重写记忆逻辑。
+  if (compactionOn) {
+    // 一次压缩最多沉淀几条；每天的上限见 compactionDailyCap
+    const PER_RUN = 5;
+    // AI文 正文的闸门上限是 90 字符 / 45 汉字（vendor/aiw.js MAX.full）。这里留一点余量，
+    // 卡在边界上迟早有一行被整条判 REJECT。
+    const AIW_CHARS = 88;
+    const AIW_CJK = 44;
+    // 单条用户消息最多读多少字符：粘贴的日志不该被逐句过一遍
+    const RAW_LIMIT = 24000;
+    // 来源标记。#压缩 既是回源线索，也是「今天写了几条」的计数依据。
+    const SOURCE = '#压缩';
+    const HAN = /\p{Script=Han}/u;
+    // 禁字（aiw.js BANNED）：出现就整条不要。删字会改意思，改意思比漏一条更糟。
+    const BANNED = /[焉哉矣兮汝吾尔遂乃亦缮厘亟臻娴]/;
+    const cjkCount = (s) => [...String(s ?? '')].filter((ch) => HAN.test(ch)).length;
+
+    /**
+     * 把自由文本压成一条能过闸门的 AI文 正文：一行一断言、最多一个「。」且在末尾、
+     * 不超 88 字符 / 44 汉字。这是硬约束不是风格建议：超了整条被拒，没有补救机会。
+     */
+    const toAiwLine = (raw) => {
+      let s = String(raw ?? '')
+        // 列表符、序号、行首标题符都不要：它们是排版，不是话
+        .replace(/^\s*(?:[-*•·—+]|\d+[.)、])\s*/, '')
+        .replace(/^#{1,6}\s+/, '')
+        // 只剥「成对出现」的强调符；单个 # 和 _ 是内容（#压缩、memory_outline），
+        // 无差别替换会把标识符改坏 —— 那是把一条能查的东西变成一条查不到的东西。
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+      // 只留第一句：「。」出现两次会被闸门判 REJECT，而句尾那个「。」由 reader 补
+      s = s.split(/[。！？!?；;]/)[0].trim();
+      if (!s) return '';
+      // 超长先按句读切到上限以内，断点太靠前（吃掉一半）才硬切：
+      // 半句话里的逗号位置不代表要点在哪儿。
+      if ([...s].length > AIW_CHARS || cjkCount(s) > AIW_CJK) {
+        const chars = [...s];
+        let cut = 0;
+        let cjk = 0;
+        for (let i = 0; i < chars.length; i += 1) {
+          if (i >= AIW_CHARS || (HAN.test(chars[i]) && cjk >= AIW_CJK)) break;
+          cut = i + 1;
+          if (HAN.test(chars[i])) cjk += 1;
+        }
+        const head = chars.slice(0, cut).join('');
+        const brk = Math.max(...['，', '、', '：', '；', '（', ' '].map((p) => head.lastIndexOf(p)));
+        s = brk > head.length / 2 ? head.slice(0, brk) : head;
+      }
+      s = s.replace(/[，、：:（(「【\s]+$/, '').trim();
+      if (s.length < 6 || BANNED.test(s)) return '';
+      return s;
+    };
+
+    /**
+     * 从 summary 的 content block 里取候选要点。
+     * 一律记成 story：摘要要点是「这一段发生过什么」的转述，不是可验证的事实，
+     * 更不该去抢热记忆里那几个事实名额（hot.js 的 facts 按时间取最新的 8 条，
+     * 每天几条进度会把真正的事实挤掉）。进沉淀池（salience 0.4 + 90 天寿命）：
+     * 平时不注入，被再提起才转正，需要时 memory_recall 照样取得到。
+     */
+    const summaryCandidates = (blocks) => {
+      const out = [];
+      const lines = [];
+      for (const b of Array.isArray(blocks) ? blocks : []) {
+        if (!b || b.type !== 'text' || typeof b.text !== 'string') continue;
+        for (const line of b.text.split(/\r?\n/)) lines.push(line);
+      }
+      for (const line of lines) {
+        const s = String(line ?? '').trim();
+        if (!s) continue;
+        // 标题与「关键决策：」这种只有结构名的整行不是要点，跳过
+        if (/^#{1,6}\s+/.test(s) || /^\*\*(.+)\*\*$/.test(s) || /^[^，。；]{1,14}[：:]$/.test(s)) continue;
+        const text = toAiwLine(s);
+        if (!text) continue;
+        // 整段英文的摘要收进来只会是一条读不懂的断言：至少要有点人话
+        if (cjkCount(text) < 4) continue;
+        out.push({ text, kind: 'story' });
+      }
+      return out;
+    };
+
+    /**
+     * 从被丢掉的面位节点里挑「你交代过的句子」。
+     * 只读 user/message，并且跳过压缩自己写的那条 checkpoint —— 它的正文就是摘要，
+     * 再收一遍等于把模型的转述当成你说过的话。
+     */
+    const droppedUserCandidates = (session, seqs) => {
+      const out = [];
+      const seen = new Set();
+      for (const seq of Array.isArray(seqs) ? seqs : []) {
+        let ev;
+        try {
+          ev = typeof session?.eventAt === 'function' ? session.eventAt(seq) : undefined;
+        } catch {
+          // 单个 seq 读不到就跳过这一段：不要因为一个坏指针放弃整次压缩
+          continue;
+        }
+        if (!ev || ev.type !== 'user/message') continue;
+        // user/message 的 data 就是整条消息（role/content/source）
+        if (ev.data?.source?.kind === 'compact-checkpoint') continue;
+        let body = '';
+        try {
+          body = stripRuntimeNoise(messageText(ev.data));
+        } catch {
+          body = '';
+        }
+        if (!body || body.length > RAW_LIMIT) continue;
+        // 一句一句过：整段里常混着好几件事，而且段落一长 pickDurable 自己就放弃了
+        for (const part of body.split(/[。！？；\n]+/)) {
+          const piece = part.trim();
+          if (piece.length < 6) continue;
+          const pick = pickDurable(piece, { level: autoCaptureLevel });
+          if (!pick.capture) continue;
+          const line = toAiwLine(pick.text);
+          if (!line) continue;
+          const key = line.replace(/\s+/g, '');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({ text: line, kind: pick.kind });
+          if (out.length >= PER_RUN) return out;
+        }
+      }
+      return out;
+    };
+
+    /**
+     * 今天还能写几条。数的是库里的真实记录，不是内存计数器 —— 面板改任何设置都会
+     * 热重载这个插件，内存计数器一重载就归零，上限等于没有。
+     */
+    const remainingQuota = () => {
+      if (compactionDailyCap <= 0) return 0;
+      try {
+        const from = new Date();
+        from.setHours(0, 0, 0, 0);
+        const written = ledger
+          .active()
+          .filter((c) => c?.source?.eventId === SOURCE && Number(c.validFrom ?? 0) >= from.getTime())
+          .length;
+        return Math.max(0, compactionDailyCap - written);
+      } catch (err) {
+        // 数不清就不写：宁可漏一次沉淀，也不要因为读不出来而无上限地写
+        hookLog(err, 'compaction quota failed');
+        return 0;
+      }
+    };
+
+    /** 落库。候选是「原话 / 摘要要点」交替排列，逐条过闸门。 */
+    const digestCompaction = (job) => {
+      try {
+        const quota = Math.min(PER_RUN, remainingQuota());
+        if (quota <= 0) {
+          hookLog(null, `compaction ${job.id.slice(0, 8)} skip: daily cap ${compactionDailyCap}`);
+          return;
+        }
+        // 两边轮着来：你的原话（可验证、有出处）和摘要要点（结论、进度）
+        // 都该占位置。先铺一列的话，长对话里 5 条名额会被原话吃光，结论一条进不来。
+        const candidates = [];
+        for (let i = 0; i < Math.max(job.user.length, job.summary.length); i += 1) {
+          if (job.user[i]) candidates.push(job.user[i]);
+          if (job.summary[i]) candidates.push(job.summary[i]);
+        }
+        const seen = new Set();
+        let wrote = 0;
+        let rejected = 0;
+        for (const cand of candidates) {
+          if (wrote >= quota) break;
+          const line = toAiwLine(cand.text);
+          if (!line) continue;
+          const key = line.replace(/\s+/g, '');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          // story 走沉淀池：salience 0.4 + 90 天寿命，被再提起才转正。
+          // 不然每天几条「进度」会把「我们之间」和热记忆一起挤满。
+          const saved =
+            cand.kind === 'story'
+              ? saveCaptured(line, 'story', job.sid, {
+                  source: SOURCE,
+                  salience: 0.4,
+                  validUntil: Date.now() + SEED_TTL_MS,
+                })
+              : saveCaptured(line, cand.kind, job.sid, { source: SOURCE });
+          if (saved?.claimId) wrote += 1;
+          else rejected += 1;
+        }
+        // turn 是 undefined 时说明只收到了 summary，没看到配对的 start（插件是压缩中途
+        // 才被加载/重载的）：别把这种情况写成「手动压缩」，那是两种完全不同的触发。
+        const why =
+          job.turn === undefined ? 'unpaired' : job.turn === null ? 'manual' : `turn ${job.turn}`;
+        hookLog(
+          null,
+          `compaction ${job.id.slice(0, 8)} ${why} `
+            + `shadowed ${job.seqs.length} nodes ~${job.shadowed} tokens; `
+            + `captured ${wrote}/${candidates.length}${rejected ? ` (rejected ${rejected})` : ''}`
+        );
+      } catch (err) {
+        hookLog(err, 'compaction digest failed');
+      }
+    };
+
+    // compactionId → turn：start 只有 {turn}，summary 才带切点。记下起点是为了
+    // 日志里能分清手动（turn === null）和自动，也顺手给并发压缩留个身份。
+    const starts = new Map();
+    const rememberStart = (id, turn) => {
+      if (!id) return;
+      starts.set(String(id), turn ?? null);
+      // 上限 32：压缩失败留下未闭合的 start 时会漏删，别让它无限长
+      if (starts.size > 32) {
+        const oldest = starts.keys().next().value;
+        if (oldest !== undefined) starts.delete(oldest);
+      }
+    };
+
+    try {
+      if (typeof ctx.on === 'function') {
+        ctx.on('session/event', (session, event) => {
+          try {
+            const data = event?.data;
+            if (!data || typeof data !== 'object') return;
+            if (event.type === 'compaction/start') {
+              rememberStart(data.compactionId, data.turn);
+              return;
+            }
+            if (event.type === 'compaction/end') {
+              starts.delete(String(data.compactionId));
+              return;
+            }
+            if (event.type !== 'compaction/summary') return;
+
+            const id = String(data.compactionId ?? '');
+            // 同步读完原文再丢给微任务：替换消息紧跟着这一条追加，异步读就是读压缩后的面位。
+            const job = {
+              id,
+              sid: session?.id ? String(session.id) : null,
+              // undefined = 没见到配对的 start，null = 手动压缩
+              turn: starts.has(id) ? starts.get(id) : undefined,
+              shadowed: Number(data.shadowedTokenCount ?? 0),
+              seqs: Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs.map(Number) : [],
+              summary: summaryCandidates(data.summary),
+              user: droppedUserCandidates(session, data.shadowedSeqs),
+            };
+            // 只把纯字符串/数字带进异步：这条路径不往事件数据里塞任何东西，
+            // 也就不存在 snapshotJsonValue 校验（undefined / NaN / Date / class 实例）的问题。
+            queueMicrotask(() => digestCompaction(job));
+          } catch (err) {
+            hookLog(err, 'compaction hook failed');
+          }
+        });
+      }
+    } catch (err) {
+      hookLog(err, 'compaction listener failed');
+    }
   }
 
   // ---- 故事沉淀池：先记下来，被再提起才转正 ----

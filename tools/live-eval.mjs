@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+/**
+ * 本机 live 库上的召回回归：eval/live-qa.json → hit@1 / hit@3 / MRR。
+ * 用法：node tools/live-eval.mjs [--verbose] [--no-semantic] [--db <path>]
+ * 默认先给 ~/.dsh/loom/loom.db 做一份 VACUUM INTO 快照再查，绝不碰原库。
+ * 语义调用与插件 memory_recall 一致：POST 127.0.0.1:8791/search {query, limit, min, exclude}。
+ */
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { recall } from '../packages/loom-core/src/recall.js';
+import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
+
+const argv = process.argv.slice(2);
+const arg = (k) => { const i = argv.indexOf(k); return i < 0 ? undefined : argv[i + 1]; };
+const verbose = argv.includes('--verbose');
+const noSem = argv.includes('--no-semantic');
+const dbPath = arg('--db') ?? join(homedir(), '.dsh', 'loom', 'loom.db');
+const qaPath = new URL('../eval/live-qa.json', import.meta.url);
+const cases = JSON.parse(readFileSync(qaPath, 'utf8')).cases;
+
+const dir = mkdtempSync(join(tmpdir(), 'loom-live-eval-'));
+const snap = join(dir, 'loom.db');
+const src = new DatabaseSync(dbPath);
+src.exec(`VACUUM INTO '${snap.replace(/'/g, "''")}'`);
+src.close();
+const ledger = new SqliteLedger(snap);
+
+async function semantic(query, exclude) {
+  if (noSem) return [];
+  try {
+    const resp = await fetch('http://127.0.0.1:8791/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, limit: 4, min: 0.35, exclude }),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!resp.ok) return [];
+    const j = await resp.json();
+    return Array.isArray(j.hits) ? j.hits : [];
+  } catch { return []; }
+}
+
+const rankOf = (ids, targets) => {
+  for (let i = 0; i < ids.length; i++) if (targets.some((t) => ids[i].startsWith(t))) return i + 1;
+  return Infinity;
+};
+
+let h1 = 0, h3 = 0, mrr = 0, h1Lit = 0, semSaved = 0, skippedCount = 0;
+const misses = [];
+for (const c of cases) {
+  const r = recall({ query: c.query, search: (q) => ledger.search(q, { limit: 50 }), budget: 400 });
+  if (r.skipped) skippedCount++;
+  const litIds = (r.items ?? []).map((i) => String(i.claimId));
+  const sem = await semantic(c.query, litIds);
+  const semIds = sem.map((h) => String(h.id));
+  const combined = [...new Set([...litIds, ...semIds])];
+  const litRank = rankOf(litIds, c.targets);
+  const allRank = rankOf(combined, c.targets);
+  if (litRank === 1) h1Lit++;
+  if (allRank === 1) h1++;
+  if (allRank <= 3) h3++;
+  if (Number.isFinite(allRank)) mrr += 1 / allRank;
+  if (allRank <= 3 && !(litRank <= 3)) semSaved++;
+  if (!(allRank <= 3)) {
+    misses.push({ id: c.id, query: c.query, litIds: litIds.slice(0, 3), semIds: semIds.slice(0, 3), targets: c.targets });
+  }
+  if (verbose) console.log(`${c.id} ${allRank === Infinity ? 'MISS' : 'r' + allRank} lit=${litRank === Infinity ? '-' : litRank} sem=[${semIds.join(',')}] litIds=[${litIds.join(',')}] ${c.query}`);
+}
+const n = cases.length;
+console.log(`\nLive eval on ${n} cases (db=${dbPath}, semantic=${noSem ? 'off' : 'on'})`);
+console.log(`hit@1 ${h1}/${n} = ${(h1 / n * 100).toFixed(1)}%  (literal-only ${h1Lit}/${n})`);
+console.log(`hit@3 ${h3}/${n} = ${(h3 / n * 100).toFixed(1)}%`);
+console.log(`MRR   ${(mrr / n).toFixed(3)}   semantic rescued-to-top3: ${semSaved}   skipped-by-admission: ${skippedCount}`);
+console.log(misses.length ? `\nmisses:\n${misses.map((m) => `  ${m.id} ${m.query} | lit=${m.litIds.join(',')} sem=${m.semIds.join(',')} want=${m.targets.join('/')}`).join('\n')}` : '\nno misses in top3');
+
+ledger.close?.();
+try { rmSync(dir, { recursive: true, force: true }); } catch {}
