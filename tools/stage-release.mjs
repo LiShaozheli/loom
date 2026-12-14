@@ -16,7 +16,7 @@ const out = path.join(root, 'dist', 'loom-memory-dsh');
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const pkg = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
-const files = ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'vendor', 'locale'];
+const files = ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'vendor', 'locale', 'lib'];
 for (const f of files) {
   const from = path.join(src, f);
   if (!fs.existsSync(from)) continue;
@@ -30,7 +30,7 @@ const publishPkg = {
   license: 'MIT',
   description: 'LOOM 记忆（DSH 插件）：AI文 证据 + 写入闸门 + 预算取回 + 自动注入 + 可审计 L0 原文链 + 侧边栏面板',
   keywords: ['dsh', 'deepseek-harness', 'memory', 'loom', 'aiw'],
-  files: ['index.js', 'client.js', 'cordis.patch.yml', 'vendor', 'locale/*.json', 'icon.svg', 'README.md'],
+  files: ['index.js', 'client.js', 'cordis.patch.yml', 'vendor', 'locale/*.json', 'icon.svg', 'lib', 'README.md'],
 };
 fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify(publishPkg, null, 2) + '\n', 'utf8');
 // 插件清单里的 id/name 要跟发布包名一致，否则新环境按包名挂载时对不上；

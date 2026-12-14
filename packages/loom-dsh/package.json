@@ -15,6 +15,7 @@
     "client.js",
     "cordis.patch.yml",
     "vendor",
+    "lib",
     "locale/*.json",
     "icon.svg"
   ],
