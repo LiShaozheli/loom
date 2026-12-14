@@ -33,6 +33,16 @@ const publishPkg = {
   files: ['index.js', 'client.js', 'cordis.patch.yml', 'vendor', 'locale/*.json', 'icon.svg', 'README.md'],
 };
 fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify(publishPkg, null, 2) + '\n', 'utf8');
+// 插件清单里的 id/name 要跟发布包名一致，否则新环境按包名挂载时对不上；
+// 同时给公开发布的默认热注入预算 3072（2048 在实库会挤掉事实/故事）。
+const patchPath = path.join(out, 'cordis.patch.yml');
+if (fs.existsSync(patchPath)) {
+  let patch = fs.readFileSync(patchPath, 'utf8');
+  patch = patch.replaceAll('name: loom-memory', 'name: loom-memory-dsh')
+    .replaceAll('id: loom-memory', 'id: loom-memory-dsh')
+    .replace('hotBytes: 2048', 'hotBytes: 3072');
+  fs.writeFileSync(patchPath, patch, 'utf8');
+}
 const readme = path.join(out, 'README.md');
 if (!fs.existsSync(readme)) {
   fs.writeFileSync(

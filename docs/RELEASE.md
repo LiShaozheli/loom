@@ -9,7 +9,8 @@
 - live profile 仍使用本地 `packages/loom-dsh`（包名 loom-memory，经 link 安装），暂存发布包不会影响它。
 
 ## 公开发布前必须做（待办）
-- [ ] 隐私审计：记忆库/原文归档是个人数据，发布包不得包含任何 `~/.dsh` 内容、token、密钥、个人路径示例；导出/导入默认脱敏。
+- [x] 发布包内容审计（2026-12-15）：`dist/loom-memory-dsh` 中无 `11547`/用户名/账号/个人路径、无 `sk-`/Bearer/npm_ 密钥命中；`cordis.patch.yml` 的 id/name 已改为 `loom-memory-dsh`，默认 hotBytes 3072。运行时用户数据仍留在各自 `~/.dsh/loom`，不随包分发。
+- [ ] 导出/导入脱敏：确认面板导出 zip 不包含凭据模式（运行时数据自担，需要时再自动脱敏）。
 - [ ] 独立环境安装演练：`dsh plugin --profile <新profile> add <tarball>`，首次启动零报错；README 安装命令按 DSH 0.3 实际 CLI 核对。
 - [ ] 与 DSH 0.3 的注入/面板字段回归（memory_diag + memory_verify + 三问 recall 冒烟）。
 - [ ] 英文 README / 限制声明 / 评测方法可复现；公开 benchmark 表。
