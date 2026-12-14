@@ -17,6 +17,9 @@
 
 const isRule = (c) => c.kind === 'rule';
 const isPref = (c) => c.kind === 'pref';
+// 核心记忆：用户亲自确认/修改的身份、语气、长期约定。每轮必带，但单独有字节上限，
+// 不让它被规则挤出注入，也不让它无限膨胀。
+const isCore = (c) => c.kind === 'core';
 // 「我们之间」：共同经历、当时的场景、说过的原话。
 // 它既不是规则（不该当成红线），也不是事实（不是"端口是 8081"那种可验证的断言），
 // 所以它既不该混进事实列表被反复引用，也不该被当成偏好去约束行为。
@@ -60,6 +63,7 @@ export function buildHotMemory(claims, opts = {}) {
     maxPrefs = 10,
     maxFacts = 8,
     maxStories = 2,
+    maxCoreBytes = 600,
     now = Date.now(),
   } = opts;
 
@@ -73,6 +77,15 @@ export function buildHotMemory(claims, opts = {}) {
 
   const rules = live.filter(isRule).slice(0, maxRules);
   const prefs = live.filter(isPref).slice(0, maxPrefs);
+  const coreLines = [];
+  let coreUsed = 0;
+  for (const c of live.filter(isCore).sort((a, b) => (b.validFrom ?? 0) - (a.validFrom ?? 0))) {
+    const line = `- ${c.aiw}`;
+    const cost = bytesOf(line) + 1;
+    if (coreUsed + cost > maxCoreBytes) continue;
+    coreLines.push(line);
+    coreUsed += cost;
+  }
   // 共同经历取最近的几条：它按时间有意义（"上周你让我改记忆插件"），
   // 不像规则那样越全越好。旧故事靠 memory_recall 取。
   //
@@ -89,7 +102,7 @@ export function buildHotMemory(claims, opts = {}) {
     olderStories.length && maxStories > 1 ? [olderStories[dayNo % olderStories.length]] : [];
   const stories = [...allStories.slice(0, 1), ...rotating].slice(0, maxStories);
   const facts = live
-    .filter((c) => !isRule(c) && !isPref(c) && !isStory(c) && !isEnv(c) && c.kind !== 'state')
+    .filter((c) => !isRule(c) && !isPref(c) && !isStory(c) && !isEnv(c) && c.kind !== 'state' && c.kind !== 'core')
     .sort((a, b) => (b.validFrom ?? 0) - (a.validFrom ?? 0))
     .slice(0, maxFacts);
 
@@ -139,10 +152,10 @@ export function buildHotMemory(claims, opts = {}) {
   const stateLine = topState?.aiw ? `\n\n${String(topState.aiw)}` : '';
 
   // 一条事实都没有、但状态还在时也要注入：那是"别用上次那种口气"的唯一线索
-  if (!lines.length && !storyLines.length && !stateLine && !envLine) {
+  if (!lines.length && !storyLines.length && !stateLine && !envLine && !coreLines.length) {
     return {
       text: '',
-      counts: { rule: 0, pref: 0, story: 0, fact: 0, env: 0, seed: 0 },
+      counts: { rule: 0, pref: 0, story: 0, fact: 0, env: 0, core: 0, seed: 0 },
       bytes: 0,
       omitted: 0,
       tainted,
@@ -156,6 +169,7 @@ export function buildHotMemory(claims, opts = {}) {
     story: picked.filter(isStory).length,
     fact: picked.filter((c) => !isRule(c) && !isPref(c) && !isStory(c) && !isEnv(c)).length,
     env: envs.length,
+    core: coreLines.length,
     seed: live.filter(isSeed).length,
   };
 
@@ -167,7 +181,9 @@ export function buildHotMemory(claims, opts = {}) {
   const text = body
     ? `## LOOM 记忆（本轮自动注入）\n${body}${storyBlock}${hidden}${stateLine}`
     : `${storyBlock.replace(/^\n\n/, '')}${hidden}${stateLine}`;
-  return { text, counts, bytes: bytesOf(text), omitted, tainted, states: states.length };
+  const coreBlock = coreLines.length ? `## 核心记忆（可改：memory_write kind=core）\n${coreLines.join('\n')}\n\n` : '';
+  const finalText = coreBlock + text;
+  return { text: finalText, counts, bytes: bytesOf(finalText), omitted, tainted, states: states.length };
 }
 
 /** 判断注入物是否为空（空就不必注册 section，省一点组装开销） */

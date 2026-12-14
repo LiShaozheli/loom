@@ -1684,7 +1684,7 @@ ${lines.join(String.fromCharCode(10))}`;
         body: { type: 'string', description: '白话正文，用于审计（可省略）' },
         kind: {
           type: 'string',
-          description: 'fact/pref/rule/proc/relation/decision/open/story/env',
+          description: 'fact/pref/rule/proc/relation/decision/open/story/env；core=核心记忆（身份/语气/长期约定，每轮必带，单独 600 字节上限）',
         },
         original: { type: 'string', description: '原文，用于保真校验' },
         deadline: {
