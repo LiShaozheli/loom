@@ -23,3 +23,11 @@
 ## 当前能力快照
 - 测试 449/449 绿；eval：自出 50 题 94.0/98.0/0.965，真实 30 题 83.3/96.7/0.908（visible 30/30），多跳 20 题 95.0/95.0/0.963，abstain 30 题 0 误答。
 - 功能：L0 原文哈希链、L1 SQLite FTS5+AI文 闸门、语义召回（可换后端）、热注入分段（含核心记忆块 kind=core）、关系边（双时态有效窗）、实体表、夜间 tidy 计划任务、面板/导出/导入/自检。
+
+## 发布记录（2026-12-15 02:04 北京时间）
+- npm publish 成功：`loom-memory-dsh@1.0.0-rc.1` 已上线，`dist-tags.latest = 1.0.0-rc.1`；registry dist.shasum `3e679f8972699dd723e0e3333e9d22e2fa6bbe58` 与本地 `npm pack` 一致（51 files、161.7 kB tarball）。
+- 首次发布时 npm 新流程创建了 `0.0.0-stage` 占位版本（Temporary package placeholder for staged publishing），随后正式版本传播完成；registry 现在 versions = [0.0.0-stage, 1.0.0-rc.1]。
+- 从公共 registry 实际安装验证：全新临时 DSH_HOME 的 `trial` profile 执行 `dsh plugin --profile trial add loom-memory-dsh@1.0.0-rc.1` → 下载 1 个包、安装 + loom-memory-dsh 1.0.0-rc.1 用时 2.2s、exit 0；`--dump-config` 399 行出现 `# == loom-memory-dsh` 无报错。
+- 包地址：https://www.npmjs.com/package/loom-memory-dsh
+- 说明：Granular Token 发布时 npm 的 Staged Packages 页面一度为空/registry 传播有延迟；以 npm view 与实装为最终验证。
+- 未做：DSH 插件市场/社区目录的额外提交登记（如需要另行按市场流程提交）。
