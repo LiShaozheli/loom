@@ -1089,6 +1089,24 @@ ${lines.join(String.fromCharCode(10))}`;
       } catch (err) {
         hookLog(err, 'auto-link failed');
       }
+      // P3.4 实体抽取：作品名《…》与引号里的专名「…」登记为实体并挂到这条记忆上；
+      // 后续可用 claimsOfEntity(/别名) 做实体扩展，别名可由 putEntity(name, aliases) 补。
+      try {
+        for (const m of String(claim.aiw ?? '').matchAll(/《([^》]{1,24})》|「([^」]{1,16})」/g)) {
+          const nm = String(m[1] || m[2] || '').trim();
+          if (!nm) continue;
+          // 引号也常用于强调规矩/举例（「状态」「这条我认」「像但没合并」），不是实体：
+          // 只收短的专名（2–16 字、无标点空白），并挡掉代词/口头语开头和动作短语。
+          if (nm.length < 2 || nm.length > 16 || /[，。；：、！？\s]/.test(nm)) continue;
+          if (/^(这些|这|那|我|你|他|她|它|再|状态|错|没有|什么|怎么|一下|上次)/.test(nm)) continue;
+          if (/认|试试|记下|允许|合并|表层|之前|之后|那句话/.test(nm)) continue;
+          if (nm === '最新' || /[吗呢吧啊]$/.test(nm)) continue;
+          const e = ledger.putEntity(nm);
+          if (e?.id) ledger.attachEntity(claim.id, e.id);
+        }
+      } catch (err) {
+        hookLog(err, 'entity extract failed');
+      }
       // 落了新记忆：热块下次取用前重算一次（之后继续冻结）
       markHotDirty();
       return { merged: dups, stale, adjacent, linked };

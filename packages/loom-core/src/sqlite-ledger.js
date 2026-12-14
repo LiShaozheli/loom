@@ -98,7 +98,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
  * 一旦要做改默认值、拆表、重建索引，探测就写不出正确的顺序了；
  * 而且它没有记录——没人知道这份库停在哪个版本，只能靠猜。
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /**
  * 迁移按 version 升序执行，每一步是原子的：失败就整体回滚，
@@ -181,6 +181,26 @@ const MIGRATIONS = [
       if (!cols.includes('valid_from')) db.exec('ALTER TABLE edge ADD COLUMN valid_from INTEGER');
       if (!cols.includes('valid_to')) db.exec('ALTER TABLE edge ADD COLUMN valid_to INTEGER');
       db.exec('UPDATE edge SET valid_from = created_at WHERE valid_from IS NULL');
+    },
+  },
+  {
+    version: 6,
+    name: '实体与别名表（人名/作品名/项目名，支持别名词典）',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS entity (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          aliases TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS claim_entity (
+          claim_id TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          PRIMARY KEY (claim_id, entity_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_claim_entity_entity ON claim_entity(entity_id);
+      `);
     },
   },
 ];
@@ -603,6 +623,52 @@ export class SqliteLedger {
       if (!frontier.length) break;
     }
     return out;
+  }
+
+  // ---------------- 实体与别名（P3.4） ----------------
+
+  /** 登记或更新一个实体（按 name 去重；aliases 用｜分隔） */
+  putEntity(name, aliases = '', now = Date.now()) {
+    const clean = String(name ?? '').trim();
+    if (!clean) return null;
+    const id = 'ent-' + createHash('sha1').update(clean).digest('hex').slice(0, 16);
+    this.db
+      .prepare(
+        `INSERT INTO entity (id, name, aliases, created_at) VALUES (?,?,?,?)
+         ON CONFLICT(name) DO UPDATE SET aliases = CASE WHEN excluded.aliases <> '' THEN excluded.aliases ELSE entity.aliases END`
+      )
+      .run(id, clean, String(aliases ?? ''), now);
+    return this.db.prepare('SELECT * FROM entity WHERE name = ?').get(clean);
+  }
+
+  attachEntity(claimId, entityId) {
+    if (!claimId || !entityId) return false;
+    this.db
+      .prepare('INSERT OR IGNORE INTO claim_entity (claim_id, entity_id) VALUES (?,?)')
+      .run(claimId, entityId);
+    return true;
+  }
+
+  entitiesOf(claimId) {
+    return this.db
+      .prepare(
+        'SELECT e.* FROM entity e JOIN claim_entity ce ON ce.entity_id = e.id WHERE ce.claim_id = ?'
+      )
+      .all(claimId);
+  }
+
+  claimsOfEntity(nameOrAlias) {
+    const q = String(nameOrAlias ?? '').trim();
+    if (!q) return [];
+    return this.db
+      .prepare(
+        `SELECT c.* FROM claim c
+         JOIN claim_entity ce ON ce.claim_id = c.id
+         JOIN entity e ON e.id = ce.entity_id
+         WHERE (e.name = ? OR ('｜' || e.aliases || '｜') LIKE ?)
+           AND (c.valid_to IS NULL OR c.valid_to > ?)`
+      )
+      .all(q, `%｜${q}｜%`, Date.now());
   }
 
   // ---------------- 项目文档 ----------------

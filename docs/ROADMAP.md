@@ -58,7 +58,10 @@
 - P2.4 把评测扩到 100 条真实问句（跨会话）+ 30 条 abstain；所有改动前后都跑并写历史。
 - 验收：真实题 hit@1 ≥ 85%、hit@3 ≥ 97%、MRR ≥ 0.90；abstain 误答率 ≤ 10%；p95 召回延迟 ≤ 500ms；自出题不回退。
 
-### P3 · 时态图谱与自动关联（约 1–2 周）
+### P3 · 时态图谱与自动关联（约 1–2 周）—— 主体完成 2026-12-14 深夜
+- 已完成：写入时自动连 semantic 边（top2、bigram Dice≥0.30，返回 linked）；现有库回填 14 条边；memory_recall 1 跳图扩展（去重、最多 2 条）；edge 双时态 schema v5（valid_from/valid_to，过期边不参与遍历，memory_link 支持 validDays，memory_related 返回有效期/权重）；实体表 schema v6（entity/claim_entity，自动从《…》/「…」抽专名并过滤 12 个噪声引用），现有库保留 9 个实体（大肥鱼/微醺/无尽冬日/AI文/深海打工鱼/连山易/时空褶皱论/-凌晨四点的鱼-/_备份_改前），`claimsOfEntity('微醺')` 可取回 2 条。
+- 评测：新增 eval/live-qa-multihop.json 20 题：hit@1 19/20=95%，hit@3 19/20=95%，MRR 0.963，visible 20/20。
+- 说明：实体扩展目前只有存储/查询 API，尚未直接接入 recall 候选；alias 字典待补。
 - P3.1 双时态：claim/edge 增 valid_from/valid_to 与事件时间；改写保留历史有效区间，可查“当时怎么说的”。
 - P3.2 写入时自动连边 1–2 条（相似/同实体/因果），带置信度与来源；迁移现有 edge。
 - P3.3 图扩展候选：召回时按实体/关系做 1–2 跳扩展，预算内与字面/语义融合；多跳问题单独评测。
