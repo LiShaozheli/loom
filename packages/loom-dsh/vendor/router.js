@@ -37,6 +37,8 @@ export function routeQuery(query, opts = {}) {
   const q = String(query ?? '');
   const hits = KIND_HINTS.filter(([, re]) => /** @type {RegExp} */ (re).test(q)).map(([k]) => k);
   const kinds = hits.length ? [...new Set(hits)] : ['fact'];
+  // 没问出类型时退回 fact 只是「兜底池」，不是「这题是事实题」——不能拿它给 fact 加 0.2 的偏袒分。
+  const kindFallback = hits.length === 0;
 
   const entities = identifiers(q);
 
@@ -52,9 +54,10 @@ export function routeQuery(query, opts = {}) {
   return {
     query: q,
     kinds,
+    kindFallback,
     entities,
     since,
-    reason: `kinds=${kinds.join('|')}${entities.length ? ` entities=${entities.join('|')}` : ''}${since ? ' +time' : ''}`,
+    reason: `kinds=${kinds.join('|')}${kindFallback ? '(fallback)' : ''}${entities.length ? ` entities=${entities.join('|')}` : ''}${since ? ' +time' : ''}`,
   };
 }
 
@@ -132,7 +135,7 @@ export function scoreClaim(claim, route) {
   const lex = Math.max(lexEff, cosineBigram(route.query ?? '', fullForRank));
 
   let score = 0.5 * lex + entHits * 0.5 + 0.15 * uni;
-  if (route.kinds.includes(claim.kind)) score += 0.2;
+  if (!route.kindFallback && route.kinds.includes(claim.kind)) score += 0.2;
   if (route.since && claim.validFrom >= route.since) score += 0.1;
   // 光一条文件路径的「记忆」（用户把一段命令行原样贴进来）在问别的事时会靠共用的
   // 「切」「视频」抢分：实测六条路径占了前六名，把「超过五分钟就是切错了」压到第七。

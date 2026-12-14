@@ -192,6 +192,9 @@ outline:2px solid var(--lm-brand);outline-offset:2px}
       // 桌面壳由主进程把 dsh-app://app/* 连同 Host 凭据转发给宿主；
       // 从页面直接跨源 fetch http://127.0.0.1 会被宿主 DSH 0.3 的 Origin 门禁拦掉（预检 403 → Failed to fetch）。
       try {
+        // 页面有 origin 就用它（保留 localhost vs 127.0.0.1 的原样，服务端同源门禁按它判）；
+        // 自定义协议下个别环境 origin 为 "null" 时才退回 protocol//host。
+        if (location.origin && location.origin !== 'null') return location.origin;
         if (location.protocol && location.host) return location.protocol + '//' + location.host;
       } catch {}
       const pick = [];

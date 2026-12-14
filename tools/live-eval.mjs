@@ -63,7 +63,11 @@ for (const c of cases) {
   const litRank = rankOf(litIds, c.targets);
   const allRank = rankOf(combined, c.targets);
   // 展示可见性：与插件 memory_recall 的渲染规则对齐（语义须 ≥0.55，最多 2 条）。
-  const strongSem = sem.filter((h) => Number(h.score) >= 0.55).slice(0, 2).map((h) => String(h.id));
+  // 与插件展示层一致：语义块不放 story、不放文档（doc: 另放相关笔记），只留 ≥0.55 的前 2 条。
+  const strongSem = sem
+    .filter((h) => Number(h.score) >= 0.55 && h.kind !== 'story' && !String(h.id || '').startsWith('doc:'))
+    .slice(0, 2)
+    .map((h) => String(h.id));
   const oldShown = litIds.length < 3 ? strongSem : [];
   const newShown = strongSem;
   const hitOld = targetsHit(litIds, c.targets) || targetsHit(oldShown, c.targets);
