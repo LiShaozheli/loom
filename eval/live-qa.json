@@ -5,7 +5,7 @@
   },
   "cases": [
     { "id": "L01", "query": "B站一天要看多少条评论？", "targets": ["cc430b54", "17cea1da"] },
-    { "id": "L02", "query": "切歌的刀口应该放在哪里？", "targets": ["6518f4a9", "abb7dca6", "7a1271cc"] },
+    { "id": "L02", "query": "切歌的刀口应该放在哪里？", "targets": ["035ee927"] },
     { "id": "L03", "query": "录播文件都放在哪个盘？", "targets": ["36fa722f"] },
     { "id": "L04", "query": "我的游戏号叫什么？", "targets": ["7e1e6693"] },
     { "id": "L05", "query": "用户叫什么名字？", "targets": ["edb7d7ff"] },
