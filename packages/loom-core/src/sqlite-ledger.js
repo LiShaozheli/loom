@@ -98,7 +98,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
  * 一旦要做改默认值、拆表、重建索引，探测就写不出正确的顺序了；
  * 而且它没有记录——没人知道这份库停在哪个版本，只能靠猜。
  */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /**
  * 迁移按 version 升序执行，每一步是原子的：失败就整体回滚，
@@ -168,6 +168,19 @@ const MIGRATIONS = [
                 : 'ttl';
         upd.run(t, r.id);
       }
+    },
+  },
+  {
+    version: 5,
+    name: 'edge 记有效时间窗（双时态：关系什么时候开始/结束成立）',
+    up: (db) => {
+      const cols = db
+        .prepare("SELECT name FROM pragma_table_info('edge')")
+        .all()
+        .map((c) => c.name);
+      if (!cols.includes('valid_from')) db.exec('ALTER TABLE edge ADD COLUMN valid_from INTEGER');
+      if (!cols.includes('valid_to')) db.exec('ALTER TABLE edge ADD COLUMN valid_to INTEGER');
+      db.exec('UPDATE edge SET valid_from = created_at WHERE valid_from IS NULL');
     },
   },
 ];
@@ -527,25 +540,29 @@ export class SqliteLedger {
    * @param {{type?:string, weight?:number, now?:number}} [opts]
    * @returns {any}
    */
-  link(fromId, toId, { type = 'semantic', weight = 1, now = Date.now() } = {}) {
+  link(fromId, toId, { type = 'semantic', weight = 1, now = Date.now(), validFrom = null, validTo = null } = {}) {
     if (!fromId || !toId || fromId === toId) return null;
     this.db
       .prepare(
-        'INSERT OR REPLACE INTO edge (from_id,to_id,type,weight,created_at) VALUES (?,?,?,?,?)'
+        'INSERT OR REPLACE INTO edge (from_id,to_id,type,weight,created_at,valid_from,valid_to) VALUES (?,?,?,?,?,?,?)'
       )
-      .run(fromId, toId, type, weight, now);
-    return { fromId, toId, type, weight };
+      .run(fromId, toId, type, weight, now, validFrom ?? now, validTo);
+    return { fromId, toId, type, weight, validFrom: validFrom ?? now, validTo };
   }
 
   edgesOf(id) {
     return this.db
-      .prepare('SELECT * FROM edge WHERE from_id = ? OR to_id = ?')
-      .all(id, id)
+      .prepare(
+        'SELECT * FROM edge WHERE (from_id = ? OR to_id = ?) AND (valid_to IS NULL OR valid_to > ?)'
+      )
+      .all(id, id, Date.now())
       .map((e) => ({
         from: e.from_id,
         to: e.to_id,
         type: e.type,
         weight: e.weight,
+        validFrom: e.valid_from,
+        validTo: e.valid_to,
         other: e.from_id === id ? e.to_id : e.from_id,
       }));
   }
