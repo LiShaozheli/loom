@@ -1397,6 +1397,10 @@ ${lines.join(String.fromCharCode(10))}`;
         if (!s) continue;
         // 标题与「关键决策：」这种只有结构名的整行不是要点，跳过
         if (/^#{1,6}\s+/.test(s) || /^\*\*(.+)\*\*$/.test(s) || /^[^，。；]{1,14}[：:]$/.test(s)) continue;
+        // 指代开头的残句（"这些不是风格偏好，是防呆"）离开上文没有意义；
+        // 纯小标题/括注（"某规则（…定）"）也不是要点。压缩摘要里这类碎片最容易混进断言层。
+        if (/^(这些|这|那|这个|那个|该|其|上述|以上|以下)/.test(s)) continue;
+        if (/^[^。！？]{0,30}[（(][^）)]{0,40}[）)]$/.test(s)) continue;
         const text = toAiwLine(s);
         if (!text) continue;
         // 整段英文的摘要收进来只会是一条读不懂的断言：至少要有点人话
@@ -1436,6 +1440,8 @@ ${lines.join(String.fromCharCode(10))}`;
         for (const part of body.split(/[。！？；\n]+/)) {
           const piece = part.trim();
           if (piece.length < 6) continue;
+          // 括注式小标题（"干活规矩（这台机器上必须守的…定）"）不是一句交代，跳过
+          if (/^[^。！？]{0,30}[（(][^）)]{0,40}[）)]$/.test(piece)) continue;
           const pick = pickDurable(piece, { level: autoCaptureLevel });
           if (!pick.capture) continue;
           const line = toAiwLine(pick.text);

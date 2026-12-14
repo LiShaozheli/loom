@@ -91,6 +91,15 @@ const RUNTIME_NOISE = [
   /^\s*<goal_(round|complete)>[\s\S]*$/m,
   /^\s*<untrusted-memory>/m,
   /^\s*以下由 untrusted-memory 标签包裹/m,
+  // 宿主自动塞进来的工作区规矩 / 技能目录 / 系统提醒：是给模型看的指令，不是用户交代的事实。
+  // 2026-12-14 压缩沉淀把 AGENTS.md 的规矩片段当成 #压缩 规则收进了断言层（"任何查/试/诊断的轮次…"）。
+  /^\s*Instructions from: [^\n]*\.md\s*$/m,
+  /^\s*The following workspace instructions may be relevant/m,
+  /^\s*<system-reminder>/m,
+  /^\s*\[SCHEDULE REMINDER BATCH\]/m,
+  /^\s*### Updated Tool Schemas/m,
+  /^\s*## LOOM 记忆/m,
+  /^\s*## 该想起的/m,
 ];
 
 export function stripRuntimeNoise(text) {
