@@ -1731,6 +1731,18 @@ ${lines.join(String.fromCharCode(10))}`;
         id: r.claim?.id ?? null,
         missing: r.gate.missing ?? [],
         issues: r.gate.issues.map((i) => i.code),
+        // 以前只回 code（B1/B1b/B3…），调用方知道被拒但不知道错在哪、怎么改。
+        // 把可读原因一起带回去；失败时 fix 直接是 ERROR 级原因拼成的一句改法提示。
+        issueDetails: r.gate.issues.map((i) => ({ level: i.level, code: i.code, msg: i.msg })),
+        ...(r.ok
+          ? {}
+          : {
+              fix:
+                r.gate.issues
+                  .filter((i) => i.level === 'ERROR')
+                  .map((i) => i.msg)
+                  .join('；') || '检查 AI文 格式与保真约束',
+            }),
         ...(near.length
           ? {
               near: near.map((n) => ({
@@ -1809,7 +1821,17 @@ ${lines.join(String.fromCharCode(10))}`;
           : {}),
       });
       if (!r.ok) {
-        return { ok: false, verdict: r.gate.verdict, issues: r.gate.issues.map((i) => i.code) };
+        return {
+          ok: false,
+          verdict: r.gate.verdict,
+          issues: r.gate.issues.map((i) => i.code),
+          issueDetails: r.gate.issues.map((i) => ({ level: i.level, code: i.code, msg: i.msg })),
+          fix:
+            r.gate.issues
+              .filter((i) => i.level === 'ERROR')
+              .map((i) => i.msg)
+              .join('；') || '检查 AI文 格式与保真约束',
+        };
       }
 
       ledger.supersede(old.id, r.claim.id, String(args.reason ?? '改写'));

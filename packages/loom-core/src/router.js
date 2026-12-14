@@ -7,7 +7,12 @@
 
 import { identifiers, bigrams, contentBigrams, unigrams } from './aiw.js';
 
-const COMMON_BIGRAMS = new Set(['路径','上次','那个','这个','时候','现在','可以','什么','怎么','一个','我们','他们','不是']);
+const COMMON_BIGRAMS = new Set([
+  '路径', '上次', '那个', '这个', '时候', '现在', '可以', '什么', '怎么', '一个', '我们', '他们', '不是',
+  // 抽象的常用词：问「叫什么名字」「每天吃几次」「第一次去某地」时，只靠这些词撞上的旧条
+  // 不能算证据（abstain 误答实测：猫的名字、火星山名、降压药频次、冰岛行程）。
+  '第一', '一次', '名字', '每天', '游戏',
+]);
 
 // 不会因为「旧」而失效的类型：规矩/红线/偏好/环境。
 const DURABLE_KINDS = new Set(['rule', 'pref', 'env']);
@@ -152,12 +157,14 @@ export function scoreClaim(claim, route) {
   // 命中的是讲「路径开头标题截断」的 bug 记录；单看 unigram 重合它还有 0.42，
   // 所以只认内容二元词：长问句至少同时撞上两个，才算相关。
   const _qBigs = contentBigrams(route.query ?? '').split(' ').filter(Boolean);
-  if (lexOwn < 0.15 && entHits === 0 && _qBigs.length >= 4) {
-    const _cBig = new Set(contentBigrams(coreNoHints).split(' ').filter(Boolean));
+  // 内容二元词（含 hints：换说法的线索也是证据）至少撞上一个实词，才算字面命中。
+  // 以前只看 lexOwn<0.15 且 shared<2：短查询一个「名字」的余弦就 0.18 绕过门槛；
+  // 一个都没撞上、只靠单字重合（名/字/第/次）也能进候选——abstain 误答就是这么来的。
+  if (entHits === 0 && _qBigs.length >= 3) {
+    const _cBig = new Set(contentBigrams(core).split(' ').filter(Boolean));
     const _shared = _qBigs.filter((g) => _cBig.has(g));
-    // 撞上的若全是套话词（「路径」「上次」），证明不了是同一件事；
-    // 撞上「录播」这种实词就还是线索，别一棍子打死。
-    if (_shared.length < 2 && _shared.every((g) => COMMON_BIGRAMS.has(g))) return 0;
+    // 撞上的全是套话/抽象词（路径、上次、第一、名字、每天……）也不算证据。
+    if (_shared.length === 0 || _shared.every((g) => COMMON_BIGRAMS.has(g))) return 0;
   }
   // 时间衰减：同一句事实放久了更难被想起（唐国梁那套 BM25 7:3 + 30 天半衰的简化版）。
   // 规矩、偏好、环境这类「不会因为旧而失效」的条目不衰减——把红线按年龄压下去是错的。
