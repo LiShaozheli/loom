@@ -12,6 +12,8 @@ export function registerStorageBackend(name, factory) {
   factories.set(String(name), factory);
 }
 registerStorageBackend('sqlite', (file) => new SqliteLedger(file));
+// 内存后端（测试/临时会话用）：同形 SqliteLedger，进程退出即丢，不落盘。
+registerStorageBackend('memory', () => new SqliteLedger(':memory:'));
 
 export function createStorage(file, kind = 'sqlite') {
   const name = String(kind || 'sqlite');
