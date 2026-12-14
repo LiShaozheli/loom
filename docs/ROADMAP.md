@@ -111,3 +111,9 @@
 - **P4 基本完成**：可编辑核心记忆块（kind=core，600B 独立预算）；健康仪表 `npm run health`；夜间 tidy 维护实体/边；`npm run proposals` 只读生成 `~/.dsh/loom/proposals.md`（同 kind 近似对 0.45–0.66、缺日期待办、入库>7天无 hints 旧条，带 id+原文片段证据），已串进 23:50 夜间计划任务。夜间 LLM 审阅值班已由原生 schedule 创建：每天 23:55 新会话读 proposals.md，只对相似度≥0.55 且确认同一件事的合并（memory_supersede，不删除），结果追加 `~/.dsh/loom/proposals-applied.log`，无建议则安静；首次 2026-12-15 23:55。A-MEM 邻域上下文更新未做（当前用写入自动连 semantic 边 + 图扩展代替；不改旧条正文以守住可审计不变量）。
 - **P5 部分完成**：语义后端适配层（`LOOM_SEMANTIC_URL`/config.semanticUrl，重试内置）；存储后端工厂接口化（`storage.js` 的 `registerStorageBackend/createStorage`，插件读 `config.storageBackend`，默认 sqlite，vendor 已同步 39 文件）。缺：第二个真实存储后端实现、DSH 兼容层集中。
 - **P6 准备到发布包冒烟**：`npm run release:stage`（loom-memory-dsh@1.0.0-rc.1，48 files）；`npm run release:smoke` 独立临时目录 write/hot/recall/verify 通过；隐私审计与导出审阅完成；中英文 README；发布清单 `docs/RELEASE.md`。**未做**：真实 DSH 新 profile CLI 安装、npm publish 与插件市场上架——需用户确认并提供凭据。
+
+## 终验（2026-12-15 00:35）
+- 单测 453/453 全绿（含新增 storage 注册表、边有效期、实体/别名回归）；eval：自出 50 题 94.0/98.0/0.965，真实 30 题 93.3/96.7/0.958（visible 30/30），多跳 20 题 95.0/95.0/0.963，abstain 30 题 0/30；release:smoke 重新打包通过（18 工具，write/hot/recall/verify 正常）。
+- P6：用 ELECTRON_RUN_AS_NODE 驱动真实 DSH CLI，在全新临时 DSH_HOME 的独立 trial profile 安装 tarball 成功，--dump-config 出现 loom-memory-dsh 且无报错。
+- 夜间：Windows 计划任务 23:50 tidy+proposals（已 Ready）；原生 schedule 23:55 进行 LLM 建议审阅（安全 supersede，不删除、不发消息）。
+- 唯一剩余：npm publish / 插件市场上架需要用户确认并提供 npm 登录凭据（npm 上 loom-memory 已被占用，发布包名 loom-memory-dsh@1.0.0-rc.1）；可选非阻塞：真实题集从 30 扩到 100、第二个真实存储后端、DSH 兼容层集中。
