@@ -42,6 +42,7 @@ import { runLoomCommand } from './vendor/command.js';
 import { Chronicle } from './vendor/chronicle.js';
 import { exportBundle, bundleToZip, importBundle, zipToBundle } from './vendor/bundle.js';
 import { SqliteLedger } from './vendor/sqlite-ledger.js';
+import { createStorage } from './vendor/storage.js';
 import { SETTING_SPECS, normalizeSetting, validateChange } from './vendor/settings.js';
 import { appendRotating } from './vendor/logfile.js';
 // 自检负载的构造独立成文件：一百多行埋在路由闭包里既不好测，也不好读。
@@ -280,11 +281,11 @@ const isShellOrigin = (origin) => {
 const OPEN_LEDGERS = SHARED.ledgers;
 
 /** @returns {{ledger: SqliteLedger, release: () => void}} */
-function acquireLedger(dbPath) {
+function acquireLedger(dbPath, backend = 'sqlite') {
   const key = path.resolve(dbPath);
   let rec = OPEN_LEDGERS.get(key);
   if (!rec) {
-    rec = { refs: 0, ledger: new SqliteLedger(key) };
+    rec = { refs: 0, ledger: createStorage(key, String(backend || 'sqlite')) };
     OPEN_LEDGERS.set(key, rec);
   }
   rec.refs += 1;
@@ -715,7 +716,7 @@ export function apply(ctx, config = {}) {
   // 而挂在各 agent 上的热记忆 section（生命周期跟着 agent，不跟着插件）还握着旧连接，
   // 于是下一轮装 prompt 时抛 "database is not open"，整轮失败。
   // 引用计数解决它：新实例拿到的是同一个连接，旧闭包读到的也是活的。
-  const conn = acquireLedger(dbPath);
+  const conn = acquireLedger(dbPath, String(config.storageBackend ?? 'sqlite'));
   const ledger = conn.ledger;
 
   // ---- 遗忘调度 ----
