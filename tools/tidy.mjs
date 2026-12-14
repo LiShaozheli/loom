@@ -13,6 +13,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { contentKey, stripTail } from '../packages/loom-core/src/aiw.js';
 import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
+import { similarity } from '../packages/loom-core/src/merge.js';
 
 const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf('--' + k); return i < 0 ? d : argv[i + 1]; };
@@ -57,7 +58,51 @@ for (const group of dupes) {
 const after = dry ? active : ledger.active();
 const expired = active.filter((c) => c.validTo && Number(c.validTo) <= now).length;
 const emptyTitle = after.filter((c) => !String(c.title ?? '').trim()).length;
-const stats = { at: new Date(now).toISOString(), dry, backup, before: active.length, after: after.length, dupGroups: dupes.length, merged, expiredStillActive: expired, emptyTitle };
+// P4.1：夜间顺带补齐实体与语义边（只加不改：已有边不覆盖，手工设的有效窗不被破坏）
+let entityLinks = 0;
+const entityNames = new Set();
+if (!dry) for (const c of after) {
+  for (const m of String(c.aiw ?? '').matchAll(/《([^》]{1,24})》|「([^」]{1,16})」/g)) {
+    const nm = String(m[1] || m[2] || '').trim();
+    if (!nm) continue;
+    if (nm.length < 2 || nm.length > 16 || /[，。；：、！？\s]/.test(nm)) continue;
+    if (/^(这些|这|那|我|你|他|她|它|再|状态|错|没有|什么|怎么|一下|上次)/.test(nm)) continue;
+    if (/认|试试|记下|允许|合并|表层|之前|之后|那句话/.test(nm)) continue;
+    if (nm === '最新' || /[吗呢吧啊]$/.test(nm)) continue;
+    const e = ledger.putEntity(nm, '', now);
+    if (e?.id) {
+      ledger.attachEntity(c.id, e.id);
+      entityNames.add(nm);
+      entityLinks += 1;
+    }
+  }
+}
+const existingEdges = new Set();
+for (const e of ledger.db.prepare('SELECT from_id, to_id FROM edge').all()) {
+  existingEdges.add(e.from_id + '|' + e.to_id);
+  existingEdges.add(e.to_id + '|' + e.from_id);
+}
+let addedLinks = 0;
+if (!dry) {
+  const pool = after.filter((c) => c?.id && c.aiw && c.kind !== 'state');
+  for (const c of pool) {
+    const cand = pool
+      .filter((o) => o.id !== c.id)
+      .map((o) => ({ id: o.id, score: similarity(c.aiw, o.aiw) }))
+      .filter((x) => x.score >= 0.3)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2);
+    for (const x of cand) {
+      const key = c.id + '|' + x.id;
+      if (existingEdges.has(key)) continue;
+      existingEdges.add(key);
+      existingEdges.add(x.id + '|' + c.id);
+      ledger.link(c.id, x.id, { type: 'semantic', weight: Number(x.score.toFixed(3)), now });
+      addedLinks += 1;
+    }
+  }
+}
+const stats = { at: new Date(now).toISOString(), dry, backup, before: active.length, after: after.length, dupGroups: dupes.length, merged, expiredStillActive: expired, emptyTitle, entityLinks, entities: entityNames.size, addedLinks };
 if (!dry) {
   try { fs.appendFileSync(path.join(path.dirname(dbPath), 'tidy.log'), JSON.stringify({ ...stats, mergeLog }) + '\n', 'utf8'); } catch {}
 }

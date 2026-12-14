@@ -16,6 +16,7 @@
 - [ ] 独立环境安装演练：`dsh plugin --profile <新profile> add <tarball>`，首次启动零报错；README 安装命令按 DSH 0.3 实际 CLI 核对。
 - [ ] 与 DSH 0.3 的注入/面板字段回归（memory_diag + memory_verify + 三问 recall 冒烟）。
 - [ ] 英文 README / 限制声明 / 评测方法可复现；公开 benchmark 表。
+- [x] 英文 README（暂存包自动生成 `README.en.md`）；中文 README 同时在包内。
 - [ ] 依赖与 license 核对（vendor 全部自有 MIT；无加密功能）。
 - [ ] 版本 tag、CHANGELOG、npm publish（需要用户提供/确认凭据）→ 插件市场上架。
 

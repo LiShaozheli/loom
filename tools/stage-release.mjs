@@ -71,6 +71,32 @@ if (!fs.existsSync(readme)) {
     'utf8'
   );
 }
+fs.writeFileSync(
+  path.join(out, 'README.en.md'),
+  [
+    '# loom-memory-dsh',
+    '',
+    'LOOM memory for DeepSeek Harness (DSH): local-first, auditable personal memory.',
+    'It combines compact AIW assertions, a hash-chained raw archive, on-demand recall, and budgeted hot injection.',
+    '',
+    '## Install (DSH)',
+    '```bash',
+    'dsh plugin --profile desktop add loom-memory-dsh',
+    '```',
+    '',
+    '## Data & privacy',
+    '- Data lives under `~/.dsh/loom/` by default (`loom.db` plus the `chronicle/` raw archive). It is stored locally in plain text; no account or cloud dependency.',
+    '- Semantic recall optionally calls a local service at `127.0.0.1:8791`; if it is down, recall falls back to lexical search.',
+    '- Do not put secrets or ID numbers into memory. Auto-capture skips common credential patterns.',
+    '',
+    '## Tools',
+    'memory_recall / memory_write / memory_supersede / memory_forget / memory_selfcheck / memory_hot / memory_stats / memory_verify / memory_archive_search / memory_link / memory_related / memory_settle',
+    '',
+    'Status: 1.0.0-rc.1 preview. See `docs/ROADMAP.md` and `eval/history.md` in the Loom repository for benchmarks and limitations.',
+    '',
+  ].join('\n'),
+  'utf8'
+);
 let bytes = 0;
 let count = 0;
 const walk = (d) => {
