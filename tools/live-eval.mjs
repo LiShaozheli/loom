@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 import { recall } from '../packages/loom-core/src/recall.js';
 import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
@@ -130,7 +130,7 @@ if (historyPath) {
   try { rev = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim(); } catch {}
   const now = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).replace(' ', 'T');
   const header = '| 时间(北京) | commit | 题集 | 可答题 | hit@1 | hit@3 | MRR | visible | abstain误答 |\n| --- | --- | --- | ---: | --- | --- | --- | --- | --- |\n';
-  const line = `| ${now} | ${rev} | ${basename(qaPath)} | ${n} | ${h1p} | ${h3p} | ${mrrp} | ${visp} | ${abp} |\n`;
+  const line = `| ${now} | ${rev} | ${basename(fileURLToPath(qaPath))} | ${n} | ${h1p} | ${h3p} | ${mrrp} | ${visp} | ${abp} |\n`;
   if (!existsSync(historyPath)) writeFileSync(historyPath, '# LOOM live eval 历史\n\n' + header, 'utf8');
   appendFileSync(historyPath, line, 'utf8');
   console.log(`history appended → ${historyPath}`);
