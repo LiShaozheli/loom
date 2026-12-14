@@ -35,17 +35,20 @@ const ledger = new SqliteLedger(snap);
 
 async function semantic(query, exclude) {
   if (noSem) return [];
-  try {
-    const resp = await fetch('http://127.0.0.1:8791/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, limit: 4, min: 0.35, exclude }),
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!resp.ok) return [];
-    const j = await resp.json();
-    return Array.isArray(j.hits) ? j.hits : [];
-  } catch { return []; }
+  for (const timeoutMs of [1200, 1800]) {
+    try {
+      const resp = await fetch('http://127.0.0.1:8791/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, limit: 4, min: 0.35, exclude }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!resp.ok) continue;
+      const j = await resp.json();
+      return Array.isArray(j.hits) ? j.hits : [];
+    } catch { /* retry once */ }
+  }
+  return [];
 }
 
 const rankOf = (ids, targets) => {

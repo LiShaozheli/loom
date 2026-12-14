@@ -1884,25 +1884,31 @@ ${lines.join(String.fromCharCode(10))}`;
       // 本地向量服务在 127.0.0.1:8791，没起或超时就静默退回纯字面，不影响主流程。
       let semantic = [];
       let semanticDown = false;
-      try {
-        const resp = await fetch('http://127.0.0.1:8791/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: args.query,
-            limit: Number(SHARED.config?.semanticLimit ?? 4),
-            min: Number(SHARED.config?.semanticMin ?? 0.35), // CPU 上同一批问句首名 0.4–0.9，0.5 会白白丢一半
-            exclude: r.items.map((i) => i.claimId),
-          }),
-          signal: AbortSignal.timeout(1500),
-        });
-        if (resp.ok) {
+      // 语义服务在 CPU 上偶发超过 1.5s（实测同一批题里随机空一两次，MRR 会抖）。
+      // 超时/5xx 重试一次，两次都失败才降级为纯字面。
+      const semBody = JSON.stringify({
+        query: args.query,
+        limit: Number(SHARED.config?.semanticLimit ?? 4),
+        min: Number(SHARED.config?.semanticMin ?? 0.35), // CPU 上同一批问句首名 0.4–0.9，0.5 会白白丢一半
+        exclude: r.items.map((i) => i.claimId),
+      });
+      for (const timeoutMs of [1200, 1800]) {
+        try {
+          const resp = await fetch('http://127.0.0.1:8791/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: semBody,
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          if (!resp.ok) continue;
           const j = await resp.json();
           semantic = Array.isArray(j.hits) ? j.hits : [];
+          semanticDown = false;
+          break;
+        } catch {
+          semanticDown = true;
+          semantic = [];
         }
-      } catch {
-        semanticDown = true;
-        semantic = [];
       }
       // 你问的那句话，就是下次的线索。学在「找得到」的那一次上：
       // 找不到时没有对象可挂，硬编一条就是编造。
