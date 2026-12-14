@@ -71,7 +71,7 @@ for (const c of cases) {
   const semIds = sem.map((h) => String(h.id));
   // 展示可见性：与插件 memory_recall 的渲染规则对齐（语义须 ≥0.55，最多 2 条；去掉 story/doc）。
   const strongSem = sem
-    .filter((h) => Number(h.score) >= 0.55 && h.kind !== 'story' && !String(h.id || '').startsWith('doc:'))
+    .filter((h) => Number(h.score) >= 0.55 && (h.kind !== 'story' || Number(h.score) >= 0.70) && !String(h.id || '').startsWith('doc:'))
     .slice(0, 2)
     .map((h) => String(h.id));
 

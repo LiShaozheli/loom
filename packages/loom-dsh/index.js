@@ -1965,7 +1965,9 @@ ${lines.join(String.fromCharCode(10))}`;
       semantic = semantic.filter(
         (h) =>
           !String(h.id || '').startsWith('doc:') &&
-          h.kind !== 'story' &&
+          // story 平时不放进语义块（bge-small 对旧事的分数常虚高），但 ≥0.70 的高分例外：
+          // 实测 R15「帮我搭自动切歌工具」语义第一名是 story 9df0fa01(0.75)，一刀切藏掉会漏正主。
+          (h.kind !== 'story' || Number(h.score) >= 0.70) &&
           !(h.text && hotStr.includes(String(h.text).slice(0, 24)))
       );
       const semanticAfterDedupe = semantic.length;
