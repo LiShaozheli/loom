@@ -20,6 +20,7 @@ import { sweep } from './vendor/decay.js';
 import { buildHotMemory, buildRelatedBlock, buildAgedBlock, dueInDays } from './vendor/hot.js';
 import { learnHints } from './vendor/hints.js';
 import { semanticSearch } from './vendor/semantic.js';
+import { readAgentCwd } from './lib/compat.js';
 import { matchesIsolatedCwd, DEFAULT_ISOLATED_DIRS } from './vendor/scope.js';
 import { resolveDbPath } from './vendor/paths.js';
 import { detectIntent, stripCue } from './vendor/capture.js';
@@ -982,13 +983,7 @@ ${lines.join(String.fromCharCode(10))}`;
             if (!sid) return;
             // 能直接读到工作目录就先记下（省一次 listSessions）；读不到就异步补一次。
             // 新起的群会话可能第一轮还看得见全库，下一轮就正了——比误隔离安全。
-            let directCwd;
-            try {
-              directCwd = agent?.cwd ?? agent?.session?.cwd ?? agent?.ctx?.cwd;
-            } catch {
-              // DSH 0.3 的 cordis 代理：读未声明 inject 的 ctx.cwd 会直接抛，拿不到就交给异步补全。
-              directCwd = undefined;
-            }
+            const directCwd = readAgentCwd(agent);
             if (directCwd) cwdBySession.set(String(sid), String(directCwd));
             else void refreshCwds();
             const resolveSp = (from) => {
