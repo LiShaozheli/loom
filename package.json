@@ -29,6 +29,7 @@
     "dedupe": "node tools/dedupe.mjs",
     "tidy": "node tools/tidy.mjs",
     "health": "node tools/health.mjs",
+    "proposals": "node tools/proposals.mjs",
     "release:stage": "node tools/stage-release.mjs --pack",
     "release:smoke": "node tools/stage-release.mjs && node tools/smoke-release.mjs",
     "retrieval": "node tools/retrieval-eval.mjs",
