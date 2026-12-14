@@ -102,3 +102,12 @@
 - 改后：跑单测 + 两条 live eval + 关键 recall 手测；把数字写进 `eval/history.md`。
 - 不超过 2 天没数字；同一处第三次失败就停下缩范围并留门牌。
 - 不破坏五条特色不变量；破坏即回滚。
+
+## 进度快照（2026-12-15 凌晨，自主推进 16 轮）
+
+- **P1 完成**：单测 449/449；`npm run eval` 四套题集 + history；捕获降噪；写入拒因可读（issueDetails/fix）；到期闭环（due=0）；`tools/tidy.mjs` 每日 23:50 Windows 计划任务自动跑（先去重+实体+连边）。
+- **P2 达标**：真实 30 题 hit@1 93.3% / hit@3 96.7% / MRR 0.958 / visible 30/30；自出 50 题 94.0/98.0/0.965；多跳 20 题 95.0/95.0/0.963；abstain 30 题 0 误答。语义服务重试；story≥0.70 高分语义放行；朴素置信度融合经网格搜索证实更差，未启用（记录在 eval/live-baseline）。
+- **P3 主体完成**：自动连 semantic 边 + 回填 16 条边；1 跳图扩展；edge 双时态有效期（schema v5，memory_link validDays）；实体/别名表（schema v6，9 个实体）；缺：别名默认词典、实体未直接进 recall 候选、PPR 多跳未做。
+- **P4 部分完成**：可编辑核心记忆块（kind=core，600B 独立预算）；健康仪表 `npm run health`；夜间 tidy 维护实体/边。缺：带证据链的自动合并/改写建议（LLM 值班）、A-MEM 邻域上下文更新。
+- **P5 部分完成**：语义后端适配层（`LOOM_SEMANTIC_URL`/config.semanticUrl，重试内置）。缺：存储后端接口化（SQLite 仍硬绑定）、DSH 兼容层未集中。
+- **P6 准备到发布包冒烟**：`npm run release:stage`（loom-memory-dsh@1.0.0-rc.1，48 files）；`npm run release:smoke` 独立临时目录 write/hot/recall/verify 通过；隐私审计与导出审阅完成；中英文 README；发布清单 `docs/RELEASE.md`。**未做**：真实 DSH 新 profile CLI 安装、npm publish 与插件市场上架——需用户确认并提供凭据。
