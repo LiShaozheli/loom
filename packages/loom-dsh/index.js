@@ -1951,12 +1951,21 @@ ${lines.join(String.fromCharCode(10))}`;
           });
       }
       const strong = Number(semantic[0]?.score ?? 0) >= 0.55;
-      // 字面已经给了三条以上时不再插语义块：bge-small 对长中文句子的分数不可靠，
+      // 语义块什么时候出现：
+      // - 字面不足三条时，强的语义命中排在前面（沿用原行为）；
+      // - 字面已经凑出三条以上，但语义里有 ≥0.55 的强命中时，仍然把语义块放出来，
+      //   只是排在字面之后作补充——真实问句里字面常凑出 3 条噪声，而语义第一名才是对的
+      //   （2026-12-14 实测：R11/R15/R21 三题语义第一名正确，却被整块藏掉）。
+      // 仍然不把语义顶到足够的字面之前：bge-small 对长中文句子的分数不可靠，
       // 实测「剪得比歌长」这个问句里，它把「评论第一句要具体」算成 0.76 顶在最前面。
-      const semBlock = (semantic.length && r.items.length < 3)
-        ? (strong
+      const semFirst = semantic.length > 0 && strong && r.items.length < 3;
+      const semShown = semantic.length > 0 && (strong || r.items.length < 3);
+      const semBlock = semShown
+        ? (semFirst
             ? '**【先看】语义命中（换个说法也对得上）**\n'
-            : '**语义命中（分数偏低，只作参考）**\n') +
+            : strong
+              ? '**语义命中（换个说法也对得上，排在字面结果之后供对照）**\n'
+              : '**语义命中（分数偏低，只作参考）**\n') +
           semantic
             .map((h) => `- ${String(h.text || '').slice(0, 70)}（${Number(h.score).toFixed(2)}）`)
             .join('\n')
@@ -1977,10 +1986,9 @@ ${lines.join(String.fromCharCode(10))}`;
       // 服务挂掉时静默退回字面是对的，但别让「空」看起来像「库里没有」。
       if (semanticDown) notes.push('（语义召回这次没跑：本地向量服务没连上，上面的字面结果照样可用）');
       const hotNote = notes.join(' ');
-      const baseText =
-        semBlock && strong
-          ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
-          : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n' + semBlock : '');
+      const baseText = semFirst
+        ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
+        : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n\n' + semBlock : '');
       const renderedText = hotNote ? baseText + '\n' + hotNote : baseText;
       return {
         skipped: r.skipped,

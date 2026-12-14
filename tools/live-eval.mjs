@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { recall } from '../packages/loom-core/src/recall.js';
 import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
 
@@ -17,7 +18,8 @@ const arg = (k) => { const i = argv.indexOf(k); return i < 0 ? undefined : argv[
 const verbose = argv.includes('--verbose');
 const noSem = argv.includes('--no-semantic');
 const dbPath = arg('--db') ?? join(homedir(), '.dsh', 'loom', 'loom.db');
-const qaPath = new URL('../eval/live-qa.json', import.meta.url);
+const qaArg = arg('--qa');
+const qaPath = qaArg ? new URL(qaArg, pathToFileURL(process.cwd() + '/')) : new URL('../eval/live-qa.json', import.meta.url);
 const cases = JSON.parse(readFileSync(qaPath, 'utf8')).cases;
 
 const dir = mkdtempSync(join(tmpdir(), 'loom-live-eval-'));
@@ -46,8 +48,10 @@ const rankOf = (ids, targets) => {
   for (let i = 0; i < ids.length; i++) if (targets.some((t) => ids[i].startsWith(t))) return i + 1;
   return Infinity;
 };
+const targetsHit = (ids, targets) => ids.some((id) => targets.some((t) => id.startsWith(t)));
 
 let h1 = 0, h3 = 0, mrr = 0, h1Lit = 0, semSaved = 0, skippedCount = 0;
+let visOld = 0, visNew = 0, visMissNew = [];
 const misses = [];
 for (const c of cases) {
   const r = recall({ query: c.query, search: (q) => ledger.search(q, { limit: 50 }), budget: 400 });
@@ -58,6 +62,14 @@ for (const c of cases) {
   const combined = [...new Set([...litIds, ...semIds])];
   const litRank = rankOf(litIds, c.targets);
   const allRank = rankOf(combined, c.targets);
+  // 展示可见性：与插件 memory_recall 的渲染规则对齐（语义须 ≥0.55，最多 2 条）。
+  const strongSem = sem.filter((h) => Number(h.score) >= 0.55).slice(0, 2).map((h) => String(h.id));
+  const oldShown = litIds.length < 3 ? strongSem : [];
+  const newShown = strongSem;
+  const hitOld = targetsHit(litIds, c.targets) || targetsHit(oldShown, c.targets);
+  const hitNew = targetsHit(litIds, c.targets) || targetsHit(newShown, c.targets);
+  if (hitOld) visOld++;
+  if (hitNew) visNew++; else visMissNew.push(`${c.id} ${c.query}`);
   if (litRank === 1) h1Lit++;
   if (allRank === 1) h1++;
   if (allRank <= 3) h3++;
@@ -73,6 +85,8 @@ console.log(`\nLive eval on ${n} cases (db=${dbPath}, semantic=${noSem ? 'off' :
 console.log(`hit@1 ${h1}/${n} = ${(h1 / n * 100).toFixed(1)}%  (literal-only ${h1Lit}/${n})`);
 console.log(`hit@3 ${h3}/${n} = ${(h3 / n * 100).toFixed(1)}%`);
 console.log(`MRR   ${(mrr / n).toFixed(3)}   semantic rescued-to-top3: ${semSaved}   skipped-by-admission: ${skippedCount}`);
+console.log(`visible(目标出现在返回内容里) 旧展示规则 ${visOld}/${n} → 本次新规则 ${visNew}/${n}`);
+if (visMissNew.length) console.log('仍不可见:\n' + visMissNew.map((x) => '  ' + x).join('\n'));
 console.log(misses.length ? `\nmisses:\n${misses.map((m) => `  ${m.id} ${m.query} | lit=${m.litIds.join(',')} sem=${m.semIds.join(',')} want=${m.targets.join('/')}`).join('\n')}` : '\nno misses in top3');
 
 ledger.close?.();
