@@ -3076,6 +3076,7 @@ ${lines.join(String.fromCharCode(10))}`;
         from: { type: 'string', description: '起点 id（可给前 8 位）' },
         to: { type: 'string', description: '终点 id（可给前 8 位）' },
         type: { type: 'string', description: 'temporal | semantic | causal | entity' },
+        validDays: { type: 'number', description: '可选：这条关系有效多少天（到期后 related 不再遍历，历史仍留在表里）' },
       },
       required: ['from', 'to'],
     },
@@ -3084,8 +3085,10 @@ ${lines.join(String.fromCharCode(10))}`;
       const a = ledger.get(args.from) ?? ledger.active().find((c) => c.id.startsWith(args.from));
       const b = ledger.get(args.to) ?? ledger.active().find((c) => c.id.startsWith(args.to));
       if (!a || !b) return { ok: false, reason: '端点不存在' };
-      const e = ledger.link(a.id, b.id, { type: args.type ?? 'semantic' });
-      return { ok: true, from: a.id.slice(0, 8), to: b.id.slice(0, 8), type: e.type };
+      const now = Date.now();
+      const validTo = Number(args.validDays) > 0 ? now + Number(args.validDays) * 86_400_000 : null;
+      const e = ledger.link(a.id, b.id, { type: args.type ?? 'semantic', now, validFrom: now, validTo });
+      return { ok: true, from: a.id.slice(0, 8), to: b.id.slice(0, 8), type: e.type, validFrom: e.validFrom, validTo: e.validTo };
     },
   });
 

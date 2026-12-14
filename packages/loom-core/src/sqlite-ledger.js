@@ -591,6 +591,9 @@ export class SqliteLedger {
             id: e.other,
             distance: d,
             type: e.type,
+            weight: e.weight,
+            validFrom: e.validFrom ?? null,
+            validTo: e.validTo ?? null,
             title: c?.title ?? '',
             kind: c?.kind ?? null,
           });
