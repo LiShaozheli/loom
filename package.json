@@ -28,6 +28,7 @@
     "settle": "node tools/settle-eval.mjs",
     "dedupe": "node tools/dedupe.mjs",
     "retrieval": "node tools/retrieval-eval.mjs",
+    "eval": "node tools/live-eval.mjs --qa eval/live-qa.json --history eval/history.md && node tools/live-eval.mjs --qa eval/live-qa-real.json --history eval/history.md && node tools/live-eval.mjs --qa eval/live-qa-abstain.json --history eval/history.md",
     "reindex": "node tools/reindex.mjs",
     "vendor:sync": "node tools/vendor-sync.mjs",
     "vendor:check": "node tools/vendor-sync.mjs --check",

@@ -313,6 +313,22 @@ test('会话自测：14 轮真实用法', async (t) => {
     });
   } finally {
     for (const c of cleanups) c();
-    fs.rmSync(dir, { recursive: true, force: true });
+    // 插件为热重载把 ledger 缓存在进程级 SHARED.ledgers 里，测试结束要主动关掉，
+    // 否则 Windows 上文件仍被占用，临时目录删不掉（EBUSY）。
+    try {
+      const shared = globalThis.__LOOM_SHARED__;
+      if (shared?.ledgers) {
+        for (const entry of shared.ledgers.values()) {
+          try { entry.ledger?.close?.(); } catch {}
+        }
+        shared.ledgers.clear();
+      }
+    } catch {}
+    // Windows 上 SQLite/WAL 句柄释放有延迟，临时目录删不掉不该把测试判红；删不动就留给系统清理。
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      /* leave temp dir for OS cleanup */
+    }
   }
 });

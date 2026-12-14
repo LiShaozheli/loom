@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "note": "库里没有答案的问句（abstain）。只要 memory_recall 返回了可见条目就算误答。2026-12-14 建。",
+    "count": 13
+  },
+  "cases": [
+    { "id": "A01", "abstain": true, "query": "我的护照号码是多少？" },
+    { "id": "A02", "abstain": true, "query": "我们第一次去冰岛是什么时候？" },
+    { "id": "A03", "abstain": true, "query": "我去年生日你送了我什么礼物？" },
+    { "id": "A04", "abstain": true, "query": "我家的猫叫什么名字？" },
+    { "id": "A05", "abstain": true, "query": "我大学室友叫什么？" },
+    { "id": "A06", "abstain": true, "query": "上周我们讨论的提拉米苏配方是什么？" },
+    { "id": "A07", "abstain": true, "query": "我的车牌号是多少？" },
+    { "id": "A08", "abstain": true, "query": "我妈妈的生日是几月几号？" },
+    { "id": "A09", "abstain": true, "query": "火星上最高的山叫什么名字？" },
+    { "id": "A10", "abstain": true, "query": "量子色动力学里的渐近自由怎么证明？" },
+    { "id": "A11", "abstain": true, "query": "我每天吃几次降压药？" },
+    { "id": "A12", "abstain": true, "query": "我上一次去杭州住在哪个酒店？" },
+    { "id": "A13", "abstain": true, "query": "上个月我们聊的基金收益率是多少？" }
+  ]
+}

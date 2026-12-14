@@ -560,6 +560,8 @@ export const appendDeadline = (line, deadline) => {
 
 /** @param {any} ctx @param {import('./vendor/settings.js').LoomConfig} config */
 export function apply(ctx, config = {}) {
+  // 每次加载都重置压缩钩子，别让上一次实例的闭包残留在进程级共享状态里
+  SHARED.compactionHook = null;
   const budget = Number(config.budget ?? 300);
   const policy = config.render ?? 'legend';
   const hotBytes = Number(config.hotBytes ?? DEFAULT_HOT_BYTES);
@@ -1194,6 +1196,13 @@ ${lines.join(String.fromCharCode(10))}`;
   try {
     if (typeof ctx.on === 'function') {
       ctx.on('session/event', (session, event) => {
+        // 单监听方案：压缩沉淀逻辑挂在 SHARED.compactionHook 上，由这里统一分发。
+        // DSH 宿主与测试桩都只保留一个 session/event 回调，注册第二个会被覆盖。
+        try {
+          SHARED.compactionHook?.(session, event);
+        } catch (err) {
+          hookLog(err, 'compaction hook failed');
+        }
         try {
           const type = event?.type;
           let role = null;
@@ -1529,8 +1538,7 @@ ${lines.join(String.fromCharCode(10))}`;
     };
 
     try {
-      if (typeof ctx.on === 'function') {
-        ctx.on('session/event', (session, event) => {
+      const onCompactionEvent = (session, event) => {
           try {
             const data = event?.data;
             if (!data || typeof data !== 'object') return;
@@ -1562,8 +1570,8 @@ ${lines.join(String.fromCharCode(10))}`;
           } catch (err) {
             hookLog(err, 'compaction hook failed');
           }
-        });
-      }
+      };
+      SHARED.compactionHook = onCompactionEvent;
     } catch (err) {
       hookLog(err, 'compaction listener failed');
     }
