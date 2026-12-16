@@ -16,7 +16,20 @@ const norm = (s) =>
     .replace(/[\s，。、；：！？,.;:!?'"“”‘’()（）【】[\]]/g, '')
     .trim();
 
-const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_DIGIT = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
 const CN_UNIT = { 十: 10, 百: 100, 千: 1000 };
 
 /** 十二 → 12、二十三 → 23、一百零五 → 105 */
@@ -49,7 +62,8 @@ export function numericTokens(text) {
   const t = String(text ?? '');
   const out = [];
   for (const m of t.matchAll(/\d+(?:[.,]\d+)?/g)) out.push(String(Number(m[0].replace(/,/g, ''))));
-  for (const m of t.matchAll(/[零〇一二两三四五六七八九十百千]+/g)) out.push(String(cnToNumber(m[0])));
+  for (const m of t.matchAll(/[零〇一二两三四五六七八九十百千]+/g))
+    out.push(String(cnToNumber(m[0])));
   return out.sort().join(',');
 }
 

@@ -24,7 +24,11 @@ export function matchesIsolatedCwd(cwd, prefixes = DEFAULT_ISOLATED_DIRS) {
   if (!base) return false;
   const list = Array.isArray(prefixes) ? prefixes : DEFAULT_ISOLATED_DIRS;
   return list
-    .map((p) => String(p ?? '').trim().toLowerCase())
+    .map((p) =>
+      String(p ?? '')
+        .trim()
+        .toLowerCase()
+    )
     .filter(Boolean)
     .some((p) => base.startsWith(p));
 }

@@ -16,11 +16,17 @@ import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
 import { similarity } from '../packages/loom-core/src/merge.js';
 
 const argv = process.argv.slice(2);
-const arg = (k, d) => { const i = argv.indexOf('--' + k); return i < 0 ? d : argv[i + 1]; };
+const arg = (k, d) => {
+  const i = argv.indexOf('--' + k);
+  return i < 0 ? d : argv[i + 1];
+};
 const home = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
 const dbPath = String(arg('db', path.join(home, 'loom', 'loom.db')));
 const dry = argv.includes('--dry');
-if (!fs.existsSync(dbPath)) { console.error(`没有这个库：${dbPath}`); process.exit(2); }
+if (!fs.existsSync(dbPath)) {
+  console.error(`没有这个库：${dbPath}`);
+  process.exit(2);
+}
 
 const now = Date.now();
 const ts = new Date(now).toISOString().replace(/[:.]/g, '-');
@@ -52,7 +58,11 @@ for (const group of dupes) {
   for (const old of sorted.slice(1)) {
     if (!dry) ledger.supersede(old.id, newest.id, '夜间整理：内容相同，合并到最新');
     merged += 1;
-    mergeLog.push({ from: old.id.slice(0, 8), to: newest.id.slice(0, 8), text: String(old.aiw ?? '').slice(0, 30) });
+    mergeLog.push({
+      from: old.id.slice(0, 8),
+      to: newest.id.slice(0, 8),
+      text: String(old.aiw ?? '').slice(0, 30),
+    });
   }
 }
 const after = dry ? active : ledger.active();
@@ -61,22 +71,23 @@ const emptyTitle = after.filter((c) => !String(c.title ?? '').trim()).length;
 // P4.1：夜间顺带补齐实体与语义边（只加不改：已有边不覆盖，手工设的有效窗不被破坏）
 let entityLinks = 0;
 const entityNames = new Set();
-if (!dry) for (const c of after) {
-  for (const m of String(c.aiw ?? '').matchAll(/《([^》]{1,24})》|「([^」]{1,16})」/g)) {
-    const nm = String(m[1] || m[2] || '').trim();
-    if (!nm) continue;
-    if (nm.length < 2 || nm.length > 16 || /[，。；：、！？\s]/.test(nm)) continue;
-    if (/^(这些|这|那|我|你|他|她|它|再|状态|错|没有|什么|怎么|一下|上次)/.test(nm)) continue;
-    if (/认|试试|记下|允许|合并|表层|之前|之后|那句话/.test(nm)) continue;
-    if (nm === '最新' || /[吗呢吧啊]$/.test(nm)) continue;
-    const e = ledger.putEntity(nm, '', now);
-    if (e?.id) {
-      ledger.attachEntity(c.id, e.id);
-      entityNames.add(nm);
-      entityLinks += 1;
+if (!dry)
+  for (const c of after) {
+    for (const m of String(c.aiw ?? '').matchAll(/《([^》]{1,24})》|「([^」]{1,16})」/g)) {
+      const nm = String(m[1] || m[2] || '').trim();
+      if (!nm) continue;
+      if (nm.length < 2 || nm.length > 16 || /[，。；：、！？\s]/.test(nm)) continue;
+      if (/^(这些|这|那|我|你|他|她|它|再|状态|错|没有|什么|怎么|一下|上次)/.test(nm)) continue;
+      if (/认|试试|记下|允许|合并|表层|之前|之后|那句话/.test(nm)) continue;
+      if (nm === '最新' || /[吗呢吧啊]$/.test(nm)) continue;
+      const e = ledger.putEntity(nm, '', now);
+      if (e?.id) {
+        ledger.attachEntity(c.id, e.id);
+        entityNames.add(nm);
+        entityLinks += 1;
+      }
     }
   }
-}
 const existingEdges = new Set();
 for (const e of ledger.db.prepare('SELECT from_id, to_id FROM edge').all()) {
   existingEdges.add(e.from_id + '|' + e.to_id);
@@ -102,10 +113,30 @@ if (!dry) {
     }
   }
 }
-const stats = { at: new Date(now).toISOString(), dry, backup, before: active.length, after: after.length, dupGroups: dupes.length, merged, expiredStillActive: expired, emptyTitle, entityLinks, entities: entityNames.size, addedLinks };
+const stats = {
+  at: new Date(now).toISOString(),
+  dry,
+  backup,
+  before: active.length,
+  after: after.length,
+  dupGroups: dupes.length,
+  merged,
+  expiredStillActive: expired,
+  emptyTitle,
+  entityLinks,
+  entities: entityNames.size,
+  addedLinks,
+};
 if (!dry) {
-  try { fs.appendFileSync(path.join(path.dirname(dbPath), 'tidy.log'), JSON.stringify({ ...stats, mergeLog }) + '\n', 'utf8'); } catch {}
+  try {
+    fs.appendFileSync(
+      path.join(path.dirname(dbPath), 'tidy.log'),
+      JSON.stringify({ ...stats, mergeLog }) + '\n',
+      'utf8'
+    );
+  } catch {}
 }
 ledger.close();
 console.log(JSON.stringify(stats, null, 2));
-if (mergeLog.length) console.log('merges:', mergeLog.map((m) => `${m.from}→${m.to} ${m.text}`).join(' | '));
+if (mergeLog.length)
+  console.log('merges:', mergeLog.map((m) => `${m.from}→${m.to} ${m.text}`).join(' | '));

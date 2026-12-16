@@ -62,8 +62,7 @@ const dice = (a, b) => {
 
 // 「第 3 条」里的数字是**序号**，不是读数：序号变了说明是列表里另一项，
 // 不是同一件事的新数据。把它剥掉再比数字，免得把并列的几项互相顶掉。
-const numbersOf = (s) =>
-  numericTokens(String(s ?? '').replace(/第\s*\d+/g, ''));
+const numbersOf = (s) => numericTokens(String(s ?? '').replace(/第\s*\d+/g, ''));
 
 /**
  * 找出「被这条新断言推翻」的旧断言。

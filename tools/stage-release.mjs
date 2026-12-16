@@ -28,17 +28,32 @@ const publishPkg = {
   version: process.env.LOOM_RELEASE_VERSION || '1.0.0-rc.1',
   private: false,
   license: 'MIT',
-  description: 'LOOM 记忆（DSH 插件）：AI文 证据 + 写入闸门 + 预算取回 + 自动注入 + 可审计 L0 原文链 + 侧边栏面板',
+  description:
+    'LOOM 记忆（DSH 插件）：AI文 证据 + 写入闸门 + 预算取回 + 自动注入 + 可审计 L0 原文链 + 侧边栏面板',
   keywords: ['dsh', 'deepseek-harness', 'memory', 'loom', 'aiw'],
-  files: ['index.js', 'client.js', 'cordis.patch.yml', 'vendor', 'locale/*.json', 'icon.svg', 'lib', 'README.md'],
+  files: [
+    'index.js',
+    'client.js',
+    'cordis.patch.yml',
+    'vendor',
+    'locale/*.json',
+    'icon.svg',
+    'lib',
+    'README.md',
+  ],
 };
-fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify(publishPkg, null, 2) + '\n', 'utf8');
+fs.writeFileSync(
+  path.join(out, 'package.json'),
+  JSON.stringify(publishPkg, null, 2) + '\n',
+  'utf8'
+);
 // 插件清单里的 id/name 要跟发布包名一致，否则新环境按包名挂载时对不上；
 // 同时给公开发布的默认热注入预算 3072（2048 在实库会挤掉事实/故事）。
 const patchPath = path.join(out, 'cordis.patch.yml');
 if (fs.existsSync(patchPath)) {
   let patch = fs.readFileSync(patchPath, 'utf8');
-  patch = patch.replaceAll('name: loom-memory', 'name: loom-memory-dsh')
+  patch = patch
+    .replaceAll('name: loom-memory', 'name: loom-memory-dsh')
     .replaceAll('id: loom-memory', 'id: loom-memory-dsh')
     .replace('hotBytes: 2048', 'hotBytes: 3072');
   fs.writeFileSync(patchPath, patch, 'utf8');
@@ -103,11 +118,16 @@ const walk = (d) => {
   for (const e of fs.readdirSync(d, { withFileTypes: true })) {
     const p = path.join(d, e.name);
     if (e.isDirectory()) walk(p);
-    else { bytes += fs.statSync(p).size; count++; }
+    else {
+      bytes += fs.statSync(p).size;
+      count++;
+    }
   }
 };
 walk(out);
-console.log(`staged ${out}\nfiles=${count} bytes=${bytes} name=${publishPkg.name}@${publishPkg.version}`);
+console.log(
+  `staged ${out}\nfiles=${count} bytes=${bytes} name=${publishPkg.name}@${publishPkg.version}`
+);
 if (process.argv.includes('--pack')) {
   execSync('npm pack --dry-run', { cwd: out, stdio: 'inherit' });
 }

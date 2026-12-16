@@ -30,7 +30,7 @@ const indexedText = (claim) =>
 
 /**
  * 把这次的问题学成线索。
- * @param {object} claim 命中项
+ * @param {{aiw?:string, title?:string, body?:string, hints?:string|null}} claim 命中项
  * @param {string} query 这次的原话
  * @returns {string|null} 合并后的整串线索；不值得记就 null
  */

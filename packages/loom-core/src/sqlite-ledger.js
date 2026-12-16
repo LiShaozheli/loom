@@ -336,7 +336,7 @@ export class SqliteLedger {
 
   /**
    * @param {string} [kind]
-   * @param {{session?:string|null}} [opts] 传 session 时只返回「本会话 + 全局」的条目
+   * @param {{session?:string|null, excludeSessions?:string[]}} [opts] 传 session 时只返回「本会话 + 全局」的条目
    */
   active(kind, opts = {}) {
     // 两种失效共用一个列：到期（未来时间已经过去）与被取代（写成了过去的 now）。
@@ -412,7 +412,7 @@ export class SqliteLedger {
   /**
    * bigram 关键词检索：多词之间是 OR（任一命中都进候选），由 bm25 排序
    * @param {string} query
-   * @param {{limit?:number, kind?:string, session?:string|null}} [opts]
+   * @param {{limit?:number, kind?:string, session?:string|null, excludeSessions?:string[]}} [opts]
    * @returns {any[]}
    */
   search(query, { limit = 10, kind, session, excludeSessions } = {}) {
@@ -557,10 +557,14 @@ export class SqliteLedger {
   /**
    * @param {string} fromId
    * @param {string} toId
-   * @param {{type?:string, weight?:number, now?:number}} [opts]
+   * @param {{type?:string, weight?:number, now?:number, validFrom?:number|null, validTo?:number|null}} [opts]
    * @returns {any}
    */
-  link(fromId, toId, { type = 'semantic', weight = 1, now = Date.now(), validFrom = null, validTo = null } = {}) {
+  link(
+    fromId,
+    toId,
+    { type = 'semantic', weight = 1, now = Date.now(), validFrom = null, validTo = null } = {}
+  ) {
     if (!fromId || !toId || fromId === toId) return null;
     this.db
       .prepare(
@@ -678,7 +682,9 @@ export class SqliteLedger {
     const rows = this.db.prepare('SELECT * FROM entity').all();
     const out = [];
     for (const e of rows) {
-      const names = [e.name, ...String(e.aliases ?? '').split('｜')].map((s) => s.trim()).filter(Boolean);
+      const names = [String(e.name ?? ''), ...String(e.aliases ?? '').split('｜')]
+        .map((s) => s.trim())
+        .filter(Boolean);
       if (names.some((n) => n.length >= 2 && t.includes(n))) out.push(e);
     }
     return out;

@@ -52,9 +52,9 @@ const temporalSuffix = (c, now) => {
 };
 
 /**
- * @param {{kind:string, aiw:string, title?:string, validFrom?:number, cold?:boolean, taint?:string}[]} claims
- * @param {{maxBytes?:number, maxRules?:number, maxPrefs?:number, maxFacts?:number, appendOnly?:boolean, order?:number}} [opts]
- * @returns {{text:string, counts:{rule:number,pref:number,fact:number}, bytes:number, omitted:number, tainted:number, states:number}}
+ * @param {{kind:string, aiw:string, title?:string, body?:string, validFrom?:number, validTo?:number|null, temporal?:string, cold?:boolean, taint?:string, salience?:number, hints?:string|null}[]} claims
+ * @param {{maxBytes?:number, maxRules?:number, maxPrefs?:number, maxFacts?:number, maxStories?:number, maxCoreBytes?:number, appendOnly?:boolean, order?:number, now?:number}} [opts]
+ * @returns {{text:string, counts:{rule:number,pref:number,story:number,fact:number,env:number,core:number,seed:number}, bytes:number, omitted:number, tainted:number, states:number}}
  */
 export function buildHotMemory(claims, opts = {}) {
   const {
@@ -69,9 +69,7 @@ export function buildHotMemory(claims, opts = {}) {
 
   const usable = claims.filter((c) => c.aiw);
   // 过期条目不注入：正常调用方传的是 active()，但直接传入的形状也要挡住。
-  const live = usable.filter(
-    (c) => !c.cold && isTrusted(c) && (!c.validTo || c.validTo > now)
-  );
+  const live = usable.filter((c) => !c.cold && isTrusted(c) && (!c.validTo || c.validTo > now));
   // 被挡在外面的条数要报出去，否则「记忆变少了」看起来像 bug
   const tainted = usable.filter((c) => !c.cold && !isTrusted(c)).length;
 
@@ -102,7 +100,15 @@ export function buildHotMemory(claims, opts = {}) {
     olderStories.length && maxStories > 1 ? [olderStories[dayNo % olderStories.length]] : [];
   const stories = [...allStories.slice(0, 1), ...rotating].slice(0, maxStories);
   const facts = live
-    .filter((c) => !isRule(c) && !isPref(c) && !isStory(c) && !isEnv(c) && c.kind !== 'state' && c.kind !== 'core')
+    .filter(
+      (c) =>
+        !isRule(c) &&
+        !isPref(c) &&
+        !isStory(c) &&
+        !isEnv(c) &&
+        c.kind !== 'state' &&
+        c.kind !== 'core'
+    )
     .sort((a, b) => (b.validFrom ?? 0) - (a.validFrom ?? 0))
     .slice(0, maxFacts);
 
@@ -181,9 +187,18 @@ export function buildHotMemory(claims, opts = {}) {
   const text = body
     ? `## LOOM 记忆（本轮自动注入）\n${body}${storyBlock}${hidden}${stateLine}`
     : `${storyBlock.replace(/^\n\n/, '')}${hidden}${stateLine}`;
-  const coreBlock = coreLines.length ? `## 核心记忆（可改：memory_write kind=core）\n${coreLines.join('\n')}\n\n` : '';
+  const coreBlock = coreLines.length
+    ? `## 核心记忆（可改：memory_write kind=core）\n${coreLines.join('\n')}\n\n`
+    : '';
   const finalText = coreBlock + text;
-  return { text: finalText, counts, bytes: bytesOf(finalText), omitted, tainted, states: states.length };
+  return {
+    text: finalText,
+    counts,
+    bytes: bytesOf(finalText),
+    omitted,
+    tainted,
+    states: states.length,
+  };
 }
 
 /** 判断注入物是否为空（空就不必注册 section，省一点组装开销） */

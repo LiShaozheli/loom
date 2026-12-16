@@ -37,6 +37,9 @@ export function claimId(text) {
  *   taint?: string|null,
  *   validFrom?: number,
  *   validUntil?: number|null,
+ *   temporal?: string|null,
+ *   salience?: number,
+ *   hints?: string|null,
  * }} input
  * @returns {{ ok: boolean, claim?: any, gate: import('./contracts.js').GateResult, stripped: string }}
  */
@@ -78,8 +81,7 @@ export function ingest(input) {
   // 调用方显式给了 validUntil（快照 3 天、状态 48 小时、沉淀池 90 天）时以它为准。
   const now = input.validFrom ?? Date.now();
   const bounded = boundednessOf(aiw);
-  const validUntil =
-    input.validUntil ?? (bounded.bounded ? now + bounded.ttlMs : null);
+  const validUntil = input.validUntil ?? (bounded.bounded ? now + bounded.ttlMs : null);
   // 到期原因：谁给的到期日就按谁算。hot.js 只给 'bounded' 加「最近，至」标注——
   // 只有「最近少喝咖啡」这类句子是被说成有时限的；读数的到期是我们自己设的，
   // 把它标成「最近」等于把一句读数伪装成一条临时偏好。

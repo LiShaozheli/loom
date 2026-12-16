@@ -828,6 +828,10 @@ ${lines.join(String.fromCharCode(10))}`;
     }
   };
 
+  /**
+   * @param {string|null} sid
+   * @returns {{text:string, bytes:number, counts:{rule:number,pref:number,story:number,fact:number,env:number,core:number,seed:number}, omitted:number, tainted?:number, states?:number, aged?:number, due?:number, related?:number, mood?:string|null}}
+   */
   const hotFor = (sid) => {
     const claims = ledger.active(undefined, scopeFilter(sid));
     const base = buildHotMemory(claims, {
@@ -1040,8 +1044,12 @@ ${lines.join(String.fromCharCode(10))}`;
   /** 收下一条内容：文档一定留，claim 能过闸门才留 */
   // 同一件事说过三遍就别躺三条：新的留下，旧的标失效并指向新的。
   // 这就是用户说的第三档——链路本身就是摘要，原文在 L0 里一个字都不动。
+  /**
+   * @param {any} claim
+   * @returns {{merged:any[], stale:any[], adjacent:any[], linked:any[]}}
+   */
   const absorb = (claim) => {
-    if (!claim) return [];
+    if (!claim) return { merged: [], stale: [], adjacent: [], linked: [] };
     try {
       const pool = ledger.active(claim.kind ?? 'fact');
       const dups = findDuplicates(pool, {
@@ -1073,14 +1081,19 @@ ${lines.join(String.fromCharCode(10))}`;
       // 只连边不合并（合并有独立阈值）；这样 recall/related 以后能顺着关系走，不用全靠手连。
       const linked = [];
       try {
-        const poolAll = ledger.active().filter((c) => c && c.id !== claim.id && c.aiw && c.kind !== 'state');
+        const poolAll = ledger
+          .active()
+          .filter((c) => c && c.id !== claim.id && c.aiw && c.kind !== 'state');
         const cand = poolAll
           .map((c) => ({ id: c.id, score: similarity(c.aiw, claim.aiw) }))
           .filter((x) => x.score >= 0.3)
           .sort((a, b) => b.score - a.score)
           .slice(0, 2);
         for (const x of cand) {
-          const e = ledger.link(claim.id, x.id, { type: 'semantic', weight: Number(x.score.toFixed(3)) });
+          const e = ledger.link(claim.id, x.id, {
+            type: 'semantic',
+            weight: Number(x.score.toFixed(3)),
+          });
           if (e) linked.push({ id: x.id.slice(0, 8), score: Number(x.score.toFixed(2)) });
         }
       } catch (err) {
@@ -1109,7 +1122,7 @@ ${lines.join(String.fromCharCode(10))}`;
       return { merged: dups, stale, adjacent, linked };
     } catch (err) {
       hookLog(err);
-      return { merged: [], stale: [], adjacent: [] };
+      return { merged: [], stale: [], adjacent: [], linked: [] };
     }
   };
 
@@ -1402,7 +1415,9 @@ ${lines.join(String.fromCharCode(10))}`;
           if (HAN.test(chars[i])) cjk += 1;
         }
         const head = chars.slice(0, cut).join('');
-        const brk = Math.max(...['，', '、', '：', '；', '（', ' '].map((p) => head.lastIndexOf(p)));
+        const brk = Math.max(
+          ...['，', '、', '：', '；', '（', ' '].map((p) => head.lastIndexOf(p))
+        );
         s = brk > head.length / 2 ? head.slice(0, brk) : head;
       }
       s = s.replace(/[，、：:（(「【\s]+$/, '').trim();
@@ -1428,7 +1443,8 @@ ${lines.join(String.fromCharCode(10))}`;
         const s = String(line ?? '').trim();
         if (!s) continue;
         // 标题与「关键决策：」这种只有结构名的整行不是要点，跳过
-        if (/^#{1,6}\s+/.test(s) || /^\*\*(.+)\*\*$/.test(s) || /^[^，。；]{1,14}[：:]$/.test(s)) continue;
+        if (/^#{1,6}\s+/.test(s) || /^\*\*(.+)\*\*$/.test(s) || /^[^，。；]{1,14}[：:]$/.test(s))
+          continue;
         // 指代开头的残句（"这些不是风格偏好，是防呆"）离开上文没有意义；
         // 纯小标题/括注（"某规则（…定）"）也不是要点。压缩摘要里这类碎片最容易混进断言层。
         if (/^(这些|这|那|这个|那个|该|其|上述|以上|以下)/.test(s)) continue;
@@ -1499,8 +1515,9 @@ ${lines.join(String.fromCharCode(10))}`;
         from.setHours(0, 0, 0, 0);
         const written = ledger
           .active()
-          .filter((c) => c?.source?.eventId === SOURCE && Number(c.validFrom ?? 0) >= from.getTime())
-          .length;
+          .filter(
+            (c) => c?.source?.eventId === SOURCE && Number(c.validFrom ?? 0) >= from.getTime()
+          ).length;
         return Math.max(0, compactionDailyCap - written);
       } catch (err) {
         // 数不清就不写：宁可漏一次沉淀，也不要因为读不出来而无上限地写
@@ -1553,9 +1570,9 @@ ${lines.join(String.fromCharCode(10))}`;
           job.turn === undefined ? 'unpaired' : job.turn === null ? 'manual' : `turn ${job.turn}`;
         hookLog(
           null,
-          `compaction ${job.id.slice(0, 8)} ${why} `
-            + `shadowed ${job.seqs.length} nodes ~${job.shadowed} tokens; `
-            + `captured ${wrote}/${candidates.length}${rejected ? ` (rejected ${rejected})` : ''}`
+          `compaction ${job.id.slice(0, 8)} ${why} ` +
+            `shadowed ${job.seqs.length} nodes ~${job.shadowed} tokens; ` +
+            `captured ${wrote}/${candidates.length}${rejected ? ` (rejected ${rejected})` : ''}`
         );
       } catch (err) {
         hookLog(err, 'compaction digest failed');
@@ -1577,37 +1594,37 @@ ${lines.join(String.fromCharCode(10))}`;
 
     try {
       const onCompactionEvent = (session, event) => {
-          try {
-            const data = event?.data;
-            if (!data || typeof data !== 'object') return;
-            if (event.type === 'compaction/start') {
-              rememberStart(data.compactionId, data.turn);
-              return;
-            }
-            if (event.type === 'compaction/end') {
-              starts.delete(String(data.compactionId));
-              return;
-            }
-            if (event.type !== 'compaction/summary') return;
-
-            const id = String(data.compactionId ?? '');
-            // 同步读完原文再丢给微任务：替换消息紧跟着这一条追加，异步读就是读压缩后的面位。
-            const job = {
-              id,
-              sid: session?.id ? String(session.id) : null,
-              // undefined = 没见到配对的 start，null = 手动压缩
-              turn: starts.has(id) ? starts.get(id) : undefined,
-              shadowed: Number(data.shadowedTokenCount ?? 0),
-              seqs: Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs.map(Number) : [],
-              summary: summaryCandidates(data.summary),
-              user: droppedUserCandidates(session, data.shadowedSeqs),
-            };
-            // 只把纯字符串/数字带进异步：这条路径不往事件数据里塞任何东西，
-            // 也就不存在 snapshotJsonValue 校验（undefined / NaN / Date / class 实例）的问题。
-            queueMicrotask(() => digestCompaction(job));
-          } catch (err) {
-            hookLog(err, 'compaction hook failed');
+        try {
+          const data = event?.data;
+          if (!data || typeof data !== 'object') return;
+          if (event.type === 'compaction/start') {
+            rememberStart(data.compactionId, data.turn);
+            return;
           }
+          if (event.type === 'compaction/end') {
+            starts.delete(String(data.compactionId));
+            return;
+          }
+          if (event.type !== 'compaction/summary') return;
+
+          const id = String(data.compactionId ?? '');
+          // 同步读完原文再丢给微任务：替换消息紧跟着这一条追加，异步读就是读压缩后的面位。
+          const job = {
+            id,
+            sid: session?.id ? String(session.id) : null,
+            // undefined = 没见到配对的 start，null = 手动压缩
+            turn: starts.has(id) ? starts.get(id) : undefined,
+            shadowed: Number(data.shadowedTokenCount ?? 0),
+            seqs: Array.isArray(data.shadowedSeqs) ? data.shadowedSeqs.map(Number) : [],
+            summary: summaryCandidates(data.summary),
+            user: droppedUserCandidates(session, data.shadowedSeqs),
+          };
+          // 只把纯字符串/数字带进异步：这条路径不往事件数据里塞任何东西，
+          // 也就不存在 snapshotJsonValue 校验（undefined / NaN / Date / class 实例）的问题。
+          queueMicrotask(() => digestCompaction(job));
+        } catch (err) {
+          hookLog(err, 'compaction hook failed');
+        }
       };
       SHARED.compactionHook = onCompactionEvent;
     } catch (err) {
@@ -1681,7 +1698,8 @@ ${lines.join(String.fromCharCode(10))}`;
         body: { type: 'string', description: '白话正文，用于审计（可省略）' },
         kind: {
           type: 'string',
-          description: 'fact/pref/rule/proc/relation/decision/open/story/env；core=核心记忆（身份/语气/长期约定，每轮必带，单独 600 字节上限）',
+          description:
+            'fact/pref/rule/proc/relation/decision/open/story/env；core=核心记忆（身份/语气/长期约定，每轮必带，单独 600 字节上限）',
         },
         original: { type: 'string', description: '原文，用于保真校验' },
         deadline: {
@@ -1749,7 +1767,11 @@ ${lines.join(String.fromCharCode(10))}`;
             const p =
               config.dbPath && String(config.dbPath).trim()
                 ? String(config.dbPath)
-                : path.join(process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh'), 'loom', 'loom.db');
+                : path.join(
+                    process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh'),
+                    'loom',
+                    'loom.db'
+                  );
             const db = new DatabaseSync(p);
             db.prepare(
               'INSERT OR REPLACE INTO claim_vec(claim_id, dim, vec, model, updated_at) VALUES(?,?,?,?,?)'
@@ -1993,7 +2015,7 @@ ${lines.join(String.fromCharCode(10))}`;
           !String(h.id || '').startsWith('doc:') &&
           // story 平时不放进语义块（bge-small 对旧事的分数常虚高），但 ≥0.70 的高分例外：
           // 实测 R15「帮我搭自动切歌工具」语义第一名是 story 9df0fa01(0.75)，一刀切藏掉会漏正主。
-          (h.kind !== 'story' || Number(h.score) >= 0.70) &&
+          (h.kind !== 'story' || Number(h.score) >= 0.7) &&
           !(h.text && hotStr.includes(String(h.text).slice(0, 24)))
       );
       const semanticAfterDedupe = semantic.length;
@@ -2047,11 +2069,16 @@ ${lines.join(String.fromCharCode(10))}`;
       const docBlock = docs.length
         ? '**相关笔记（长文，库里已存）**\n' +
           docs
-            .map((d) => `- ${d.title}（${String(d.body || '').replace(/\s+/g, ' ').slice(0, 60)}…）`)
+            .map(
+              (d) =>
+                `- ${d.title}（${String(d.body || '')
+                  .replace(/\s+/g, ' ')
+                  .slice(0, 60)}…）`
+            )
             .join('\n')
         : '';
       // P3.3 图扩展：顺着自动连边/手工连边，从字面头部跳 1 步拿最多 2 条邻居，去重后附在最后。
-      let graph = [];
+      const graph = [];
       try {
         const seenG = new Set([
           ...r.items.map((i) => String(i.claimId)),
@@ -2065,7 +2092,12 @@ ${lines.join(String.fromCharCode(10))}`;
             seenG.add(cid);
             const c = ledger.get(cid);
             if (!c || !c.aiw || c.cold) continue;
-            graph.push({ id: cid.slice(0, 8), type: nb.type, distance: nb.distance, text: String(c.aiw).slice(0, 70) });
+            graph.push({
+              id: cid.slice(0, 8),
+              type: nb.type,
+              distance: nb.distance,
+              text: String(c.aiw).slice(0, 70),
+            });
             if (graph.length >= 2) break;
           }
           if (graph.length >= 2) break;
@@ -2078,7 +2110,7 @@ ${lines.join(String.fromCharCode(10))}`;
         : '';
       // P3.4 实体扩展：问句里提到的专名（如「微醺」「大肥鱼」）把挂在它名下的旧记忆带出来，
       // 哪怕字面和语义都没直接撞上；最多 2 条、和已有结果去重。
-      let entityHits = [];
+      const entityHits = [];
       try {
         const seenEnt = new Set([
           ...r.items.map((i) => String(i.claimId)),
@@ -2091,7 +2123,11 @@ ${lines.join(String.fromCharCode(10))}`;
             const cid = String(c.id || '');
             if (!cid || seenEnt.has(cid) || c.cold) continue;
             seenEnt.add(cid);
-            entityHits.push({ id: cid.slice(0, 8), entity: ent.name, text: String(c.aiw || '').slice(0, 80) });
+            entityHits.push({
+              id: cid.slice(0, 8),
+              entity: ent.name,
+              text: String(c.aiw || '').slice(0, 80),
+            });
             if (entityHits.length >= 2) break;
           }
           if (entityHits.length >= 2) break;
@@ -2100,19 +2136,25 @@ ${lines.join(String.fromCharCode(10))}`;
         hookLog(err, 'entity expansion failed');
       }
       const entityBlock = entityHits.length
-        ? '**提到「' + [...new Set(entityHits.map((h) => h.entity))].join('」「') + '」的旧记忆**\n' +
+        ? '**提到「' +
+          [...new Set(entityHits.map((h) => h.entity))].join('」「') +
+          '」的旧记忆**\n' +
           entityHits.map((h) => `- ${h.text}`).join('\n')
         : '';
       const bodyText = render(r, { policy });
       const notes = [];
       if (onlyInHot) notes.push('**（检索到的相关条目都在本轮热记忆里，不重复了）**');
       // 服务挂掉时静默退回字面是对的，但别让「空」看起来像「库里没有」。
-      if (semanticDown) notes.push('（语义召回这次没跑：本地向量服务没连上，上面的字面结果照样可用）');
+      if (semanticDown)
+        notes.push('（语义召回这次没跑：本地向量服务没连上，上面的字面结果照样可用）');
       const hotNote = notes.join(' ');
       const baseText = semFirst
         ? semBlock + '\n\n' + bodyText + (docBlock ? '\n\n' + docBlock : '')
         : bodyText + (docBlock ? '\n\n' + docBlock : '') + (semBlock ? '\n\n' + semBlock : '');
-      const withGraph = baseText + (graphBlock ? '\n\n' + graphBlock : '') + (entityBlock ? '\n\n' + entityBlock : '');
+      const withGraph =
+        baseText +
+        (graphBlock ? '\n\n' + graphBlock : '') +
+        (entityBlock ? '\n\n' + entityBlock : '');
       const renderedText = hotNote ? withGraph + '\n' + hotNote : withGraph;
       return {
         skipped: r.skipped,
@@ -3109,7 +3151,10 @@ ${lines.join(String.fromCharCode(10))}`;
         from: { type: 'string', description: '起点 id（可给前 8 位）' },
         to: { type: 'string', description: '终点 id（可给前 8 位）' },
         type: { type: 'string', description: 'temporal | semantic | causal | entity' },
-        validDays: { type: 'number', description: '可选：这条关系有效多少天（到期后 related 不再遍历，历史仍留在表里）' },
+        validDays: {
+          type: 'number',
+          description: '可选：这条关系有效多少天（到期后 related 不再遍历，历史仍留在表里）',
+        },
       },
       required: ['from', 'to'],
     },
@@ -3120,8 +3165,20 @@ ${lines.join(String.fromCharCode(10))}`;
       if (!a || !b) return { ok: false, reason: '端点不存在' };
       const now = Date.now();
       const validTo = Number(args.validDays) > 0 ? now + Number(args.validDays) * 86_400_000 : null;
-      const e = ledger.link(a.id, b.id, { type: args.type ?? 'semantic', now, validFrom: now, validTo });
-      return { ok: true, from: a.id.slice(0, 8), to: b.id.slice(0, 8), type: e.type, validFrom: e.validFrom, validTo: e.validTo };
+      const e = ledger.link(a.id, b.id, {
+        type: args.type ?? 'semantic',
+        now,
+        validFrom: now,
+        validTo,
+      });
+      return {
+        ok: true,
+        from: a.id.slice(0, 8),
+        to: b.id.slice(0, 8),
+        type: e.type,
+        validFrom: e.validFrom,
+        validTo: e.validTo,
+      };
     },
   });
 

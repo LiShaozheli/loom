@@ -319,7 +319,9 @@ test('会话自测：14 轮真实用法', async (t) => {
       const shared = globalThis.__LOOM_SHARED__;
       if (shared?.ledgers) {
         for (const entry of shared.ledgers.values()) {
-          try { entry.ledger?.close?.(); } catch {}
+          try {
+            entry.ledger?.close?.();
+          } catch {}
         }
         shared.ledgers.clear();
       }

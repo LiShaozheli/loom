@@ -12,16 +12,25 @@ import { SqliteLedger } from '../packages/loom-core/src/sqlite-ledger.js';
 import { similarity } from '../packages/loom-core/src/merge.js';
 
 const argv = process.argv.slice(2);
-const arg = (k, d) => { const i = argv.indexOf('--' + k); return i < 0 ? d : argv[i + 1]; };
+const arg = (k, d) => {
+  const i = argv.indexOf('--' + k);
+  return i < 0 ? d : argv[i + 1];
+};
 const apply = argv.includes('--apply');
 const home = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
 const dbPath = String(arg('db', path.join(home, 'loom', 'loom.db')));
-if (!fs.existsSync(dbPath)) { console.error(`没有这个库：${dbPath}`); process.exit(2); }
+if (!fs.existsSync(dbPath)) {
+  console.error(`没有这个库：${dbPath}`);
+  process.exit(2);
+}
 
 if (apply) {
   const bakDir = path.join(path.dirname(dbPath), '_备份_改前');
   fs.mkdirSync(bakDir, { recursive: true });
-  const bak = path.join(bakDir, `backfill-links-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
+  const bak = path.join(
+    bakDir,
+    `backfill-links-${new Date().toISOString().replace(/[:.]/g, '-')}.db`
+  );
   const ro = new DatabaseSync(dbPath, { readOnly: true });
   ro.exec(`VACUUM INTO '${bak.replace(/'/g, "''")}'`);
   ro.close();
@@ -50,8 +59,11 @@ for (const [key, score] of [...pairs.entries()].sort((a, b) => b[1] - a[1])) {
   if (apply) ledger.link(from, to, { type: 'semantic', weight: round });
   added += 1;
   if (!apply && added <= 15) {
-    const f = ledger.get(from), t = ledger.get(to);
-    console.log(`${from.slice(0, 8)} ↔ ${to.slice(0, 8)} ${round} | ${String(f?.aiw).slice(0, 22)} ↔ ${String(t?.aiw).slice(0, 22)}`);
+    const f = ledger.get(from),
+      t = ledger.get(to);
+    console.log(
+      `${from.slice(0, 8)} ↔ ${to.slice(0, 8)} ${round} | ${String(f?.aiw).slice(0, 22)} ↔ ${String(t?.aiw).slice(0, 22)}`
+    );
   }
 }
 console.log(JSON.stringify({ mode: apply ? 'apply' : 'dry', active: active.length, links: added }));

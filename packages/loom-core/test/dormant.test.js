@@ -41,7 +41,10 @@ test('按天数从旧到新，最多给 limit 条', () => {
     ],
     { now, limit: 2 }
   );
-  assert.deepEqual(rows.map((r) => r.id), ['bbbbbbbb', 'cccccccc']);
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    ['bbbbbbbb', 'cccccccc']
+  );
   assert.equal(rows[0].days, 30);
 });
 

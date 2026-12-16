@@ -147,7 +147,8 @@ const dropCue = (text, word) =>
  *   1. 只给材料、不给台词。说不说交给读注入那一侧——规则生成的开场白误提一次，信任就没了。
  *   2. 只挑一条，挑不到就沉默。挑错一次比没想起十次都贵。
  *   3. 太老的不提（默认 365 天），冷掉的不提。
- * @returns {{mood:string,word:string,claim:object,overlap:number}|null}
+ * @param {{text?: string, claims?: any[], now?: number, maxAgeDays?: number}} [opts]
+ * @returns {{mood:string,word:string,claim:{id?:string,title?:string,aiw?:string,kind?:string,validFrom?:number,hints?:string|null,cold?:boolean},overlap:number}|null}
  */
 export function moodRecallCue({ text, claims = [], now = Date.now(), maxAgeDays = 365 } = {}) {
   const cue = moodCue(text);
@@ -189,7 +190,12 @@ export function moodRecallLine(cue, { maxChars = 60 } = {}) {
   return `- 上次你说${cue.mood}：${body}（${md}）`;
 }
 
-/** 整块：挑不到东西就返回空串——沉默比凑字强。 */
+/**
+ * 整块：挑不到东西就返回空串——沉默比凑字强。
+ * @param {{kind:string,aiw?:string,title?:string,validFrom?:number,hints?:string|null,cold?:boolean}[]} claims
+ * @param {{text?:string, now?:number, maxAgeDays?:number, maxChars?:number}} [opts]
+ * @returns {{text:string,count:number,bytes:number,mood?:string,id?:string,title?:string}}
+ */
 export function buildMoodRecall(
   claims,
   { text, now = Date.now(), maxAgeDays = 365, maxChars = 60 } = {}

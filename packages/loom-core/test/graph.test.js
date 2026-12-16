@@ -134,10 +134,19 @@ test('实体与别名：挂接后可查 claimsOfEntity，别名命中同一实�
   const e1 = l.putEntity('微醺');
   assert.ok(e1?.id);
   l.attachEntity('c1', e1.id);
-  assert.deepEqual(l.claimsOfEntity('微醺').map((c) => c.id), ['c1']);
+  assert.deepEqual(
+    l.claimsOfEntity('微醺').map((c) => c.id),
+    ['c1']
+  );
   const e2 = l.putEntity('AI文', 'AIW｜AI文论文');
   l.attachEntity('c2', e2.id);
-  assert.deepEqual(l.claimsOfEntity('AIW').map((c) => c.id), ['c2']);
-  assert.deepEqual(l.entitiesMentioned('讲《微醺》那首歌').map((e) => e.name), ['微醺']);
+  assert.deepEqual(
+    l.claimsOfEntity('AIW').map((c) => c.id),
+    ['c2']
+  );
+  assert.deepEqual(
+    l.entitiesMentioned('讲《微醺》那首歌').map((e) => e.name),
+    ['微醺']
+  );
   l.close();
 });

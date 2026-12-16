@@ -24,7 +24,11 @@ test('太像（≥0.66）不归这一档，交给重复合并', () => {
   const now = 'QQ 小号只有两个好友，进不了群';
   assert.ok(similarity(old.aiw, now) >= 0.66, '这对句子本来就该被判成重复');
   assert.deepEqual(findAdjacent([old], { aiw: now, kind: 'fact' }), []);
-  assert.equal(findDuplicates([old], { aiw: now, kind: 'fact' }).length, 0, '数值不同→重复合并也不动');
+  assert.equal(
+    findDuplicates([old], { aiw: now, kind: 'fact' }).length,
+    0,
+    '数值不同→重复合并也不动'
+  );
 });
 
 test('换了一套说法的旧说法会出现在候选里', () => {

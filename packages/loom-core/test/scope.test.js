@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { cwdBaseName, matchesIsolatedCwd, DEFAULT_ISOLATED_DIRS } from '../src/scope.js';
 
 test('cwdBaseName 取最后一段，两种分隔符都认', () => {
-  assert.equal(cwdBaseName('C:\\Users\\x\\.dsh\\profiles\\desktop\\会话\\群_955659558'), '群_955659558');
+  assert.equal(
+    cwdBaseName('C:\\Users\\x\\.dsh\\profiles\\desktop\\会话\\群_955659558'),
+    '群_955659558'
+  );
   assert.equal(cwdBaseName('/home/u/sessions/群_465537728/'), '群_465537728');
   assert.equal(cwdBaseName('C:\\Users\\x\\im'), 'im');
   assert.equal(cwdBaseName(''), '');
