@@ -1,0 +1,11 @@
+# Biome 的格式化输出固定为 LF；Windows CI 的 checkout 不能把源码转成 CRLF。
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.db binary
+*.sqlite binary
