@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 # 例外：插件把 schema 库 vendor 进来，软链安装时裸模块名才解析得到
 !packages/loom-dsh/node_modules/
 !packages/loom-dsh/node_modules/**
@@ -11,6 +11,9 @@ dist/
 .npm-cache/
 *.bak-*
 tsc.log
+# 根目录一次性调试脚本和测试输出，不要进库
+/_*.mjs
+/_t*.log
 
 # 提交信息草稿（临时文件，别进库）
 .msg.txt
