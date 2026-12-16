@@ -1,8 +1,16 @@
 # LOOM
 
 [![CI](https://github.com/LiShaozheli/loom/actions/workflows/ci.yml/badge.svg)](https://github.com/LiShaozheli/loom/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/loom-memory-dsh.svg)](https://www.npmjs.com/package/loom-memory-dsh)
+[![node](https://img.shields.io/badge/node-%3E%3D22-3c873a)](https://nodejs.org/)
 
 面向 DeepSeek Harness 的本地记忆层：**原文一条不丢，视图按需压缩，删除可验证。**
+
+> **LOOM** — a local-first memory layer for DeepSeek Harness. Every message is kept in an append-only, hash-chained archive (L0); searchable/compressible/forgettable views live beside it (L1); a bounded hot-memory block is injected each turn. Compression only changes how you read — never what is stored.
+
+**State**: `loom-memory-dsh@1.0.0-rc.1` on npm · **453** tests passing · CI green (Ubuntu + Windows) · Node.js 22.19+
+
+**Links**: [npm package](https://www.npmjs.com/package/loom-memory-dsh) · [CI runs](https://github.com/LiShaozheli/loom/actions) · [Design notes & roadmap](#它解决什么问题) · [Quick start](#快速开始)
 
 ## 它解决什么问题
 
