@@ -10,7 +10,7 @@
 
 **当前版本**：npm 包 `loom-memory-dsh@1.0.0-rc.1`（仓库内本地插件包名为 `loom-memory`） · **453** 个单元测试通过 · Node.js **>=22.19 <23** · MIT License
 
-**相关链接**：[npm](https://www.npmjs.com/package/loom-memory-dsh) · [CI](https://github.com/LiShaozheli/loom/actions) · [架构文档](docs/ARCHITECTURE.md) · [AI文设计](docs/AIW.md) · [发布说明](docs/RELEASE.md) · [路线图](docs/ROADMAP.md)
+**相关链接**：[npm](https://www.npmjs.com/package/loom-memory-dsh) · [CI](https://github.com/LiShaozheli/loom/actions) · [架构文档](docs/ARCHITECTURE.md) · [AI文设计](docs/AIW.md) · [AI文技术文档（实测与规则）](docs/AIW-TECH.md) · [发布说明](docs/RELEASE.md) · [路线图](docs/ROADMAP.md)
 
 ---
 
@@ -407,7 +407,7 @@ npm run settle        # 归因评测
 | 全档（含尾部元数据） | 965 |
 | 全档（剥离尾部，注入使用） | 665 |
 
-结论：AI文 是**保真编码**，不是越短越好的摘要算法；注入使用的版本通过把尾部元数据移到数据库，把 30 条语料的 token 成本从 965 降到 665。详细测试方法、符号表和作用见 [docs/AIW.md](docs/AIW.md)。
+结论：AI文 是**保真编码**，不是越短越好的摘要算法；注入使用的版本通过把尾部元数据移到数据库，把 30 条语料的 token 成本从 965 降到 665。详细测试方法、符号表和作用见 [docs/AIW.md](docs/AIW.md)；真实对话上的横向实测、AI文规则迭代与市场机制对比见 [docs/AIW-TECH.md](docs/AIW-TECH.md)（[GitHub Pages](https://lishaozheli.github.io/portfolio/aiw.html) · [掘金](https://juejin.cn/post/7721175831317659699)）。
 
 ---
 
@@ -480,6 +480,7 @@ npm run release:smoke # 独立目录加载发布包冒烟测试
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 分层、写入/读取路径、模块地图、落盘布局、不变量 |
 | [docs/AIW.md](docs/AIW.md) | AI文 的设计动机、格式规则、符号表、token 实测与适用范围 |
+| [docs/AIW-TECH.md](docs/AIW-TECH.md) | AI文技术文档：现状调查、真实对话实测、规则迭代、LOOM 实现与市场对比 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 发布清单、npm 发布记录、验证结果 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 版本演进与后续计划 |
 | [REPLACE-MNEMON.md](REPLACE-MNEMON.md) | 与 `dsh-mnemon` 的差异清单与判据 |
