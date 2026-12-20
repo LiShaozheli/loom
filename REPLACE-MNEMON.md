@@ -1,141 +1,78 @@
-﻿# 替代 mnemon：差距清单
+# 与 dsh-mnemon 的能力对照
 
-> 目标不是共存，是**有一天能关掉 dsh-mnemon**。这份文件记录：它有什么、我们有什么、还差什么、关掉的判定标准。
+对照依据为 `dsh-mnemon` 的 `package.json`、配置 schema 与工具表（2026-10-25 快照）。本文记录两类系统的能力差异与 LOOM 的设计取舍，不表示运行依赖 `dsh-mnemon`。LOOM 的具体状态以当前源码与 README 为准。
 
----
+## 1. dsh-mnemon 的公开能力
 
-## 一、mnemon 提供的东西（从它的 package.json / 配置 schema / 工具表读出来的）
-
-| 能力 | 证据 |
+| 能力 | 对应接口或配置 |
 | --- | --- |
-| 自动注入运行时记忆 | 每轮上下文顶部的 `MNEMON RUNTIME MEMORY SNAPSHOT`（USER.md + MEMORY.md 投影） |
-| 项目文档 | `mnemon_document_create / search / manage`（含归档与冷引用） |
-| 多记忆空间 + 第三方 provider | `memoryTopology.layers`、`persistenceStrategy.providers`（OpenViking/Honcho/Mem0/…） |
-| 图谱 | `mnemon_link`（temporal/semantic/causal/entity）、`mnemon_related` |
-| 语义召回（可选） | `embedding` 配置，默认关闭，指向本地 ollama |
-| 技能自进化 | `skills.evolution / autoBacktest / reviewThreshold / expiryDays…` |
-| 侧边栏面板 | `dsh.client` + `sidebar.panellist` |
-| 设置页 | `Config` schema（storageScope / runtimeMemory / timeoutMs / defaultRecallLimit…） |
+| 自动注入运行时记忆 | 每轮上下文顶部的 `MNEMON RUNTIME MEMORY SNAPSHOT`（`USER.md` 与 `MEMORY.md` 投影） |
+| 项目文档 | `mnemon_document_create`、`mnemon_document_search`、`mnemon_document_manage`，含归档与冷引用 |
+| 多记忆空间与第三方 provider | `memoryTopology.layers`、`persistenceStrategy.providers`（OpenViking、Honcho、Mem0 等） |
+| 图谱 | `mnemon_link`（temporal、semantic、causal、entity）与 `mnemon_related` |
+| 语义召回 | `embedding` 配置，默认关闭，可指向本地 Ollama |
+| 技能自进化 | `skills.evolution`、`autoBacktest`、`reviewThreshold`、`expiryDays` 等配置 |
+| 侧边栏面板 | `dsh.client` 与 `sidebar.panellist` |
+| 设置页 | `Config` schema（`storageScope`、`runtimeMemory`、`timeoutMs`、`defaultRecallLimit` 等） |
 | 子代理结果回写 | `mnemon_subagent_result` |
-| 视图路由 | `mnemon_view_route / mnemon_view_action` |
+| 视图路由 | `mnemon_view_route`、`mnemon_view_action` |
 
----
+## 2. LOOM 的能力范围
 
-## 二、LOOM 现状对照
-
-| 能力 | 状态 | 说明 |
+| 能力 | 状态 | 实现说明 |
 | --- | --- | --- |
-| 自动注入 | ✅ 今天补上 | `systemPrompt.section` 每轮注入热记忆（规则全进、事实只进最近 8 条），受 `hotBytes` 约束 |
-| 使用协议 | ✅ | 第二段 section 告诉模型何时写、何时查 |
-| 显式工具 | ✅ 9 个 | 写/读/目录/热记忆/结算/遗忘扫描/校验/遗忘/统计 |
-| 事实账本 + 可验 | ✅ | L0 哈希链 + `memory_verify` |
-| 可删除 | ✅ | 单条墓碑 + epoch 整片删除（`loom shred`） |
-| 遗忘策略 | ✅ | kind 差异化半衰期 + 用进废退 |
-| 作用域 | ✅ 今天补上 | `scope: global | workspace` |
-| 导出/导入 | ✅ | 可读 JSON、按内容指纹幂等 |
-| 渲染策略 | ✅ | legend / plain / xml |
-| 项目文档 | ✅ 今天补上 | memory_doc_write / memory_doc_search，独立 doc 表 + FTS，长文不受 AI文 限制 |
-| 多空间 / provider | ❌ | 只有一个账本 |
-| 图谱（link/related） | ✅ | `edge` 表 + `memory_link` / `memory_related`，支持四类边与 BFS |
-| 语义召回 | ❌ | 纯词面 |
-| 技能自进化 | ❌ | 不做，也不打算做 |
-| 侧边栏面板 | ✅ | `sidebar.panellist` 图标 + `main[key=loom]` 面板 + `/loom/state` 数据路由 |
-| 设置页 | ❌ | 没有 `Config`（见下） |
-| 自动写入 | 🟡 部分 | `memory_note` 原样捕获（不拒绝，长文进文档）+ 协议提示；真正的「不靠模型自觉」还没做 |
+| 自动注入 | 支持 | `systemPrompt.section` 每轮注入热记忆，规则全部进入，事实取最近有限条，总字节受 `hotBytes` 约束 |
+| 使用协议 | 支持 | 独立 section 说明何时写入、何时召回、何时结算 |
+| 显式工具 | 支持 | 覆盖写入、召回、目录、热记忆、结算、遗忘扫描、校验、遗忘与统计 |
+| 事实账本与校验 | 支持 | L0 哈希链与 `memory_verify` |
+| 可删除 | 支持 | 单条墓碑与 epoch 整片删除（`loom shred`） |
+| 遗忘策略 | 支持 | 按 kind 设置半衰期，并结合使用频率与过时状态调整权重 |
+| 作用域 | 支持 | `scope: global` 或 `workspace` |
+| 导出与导入 | 支持 | 可读 JSON；按内容指纹去重，重复导入幂等 |
+| 渲染策略 | 支持 | `legend`、`plain`、`xml` |
+| 项目文档 | 支持 | `memory_doc_write`、`memory_doc_search`，使用独立文档表与 FTS，长文不受 AI文 长度限制 |
+| 多记忆空间与第三方 provider | 未提供 | 单一本地账本 |
+| 关系图 | 支持 | `edge` 表与 `memory_link`、`memory_related`，支持四类边、有效期与 BFS |
+| 语义召回 | 支持本地向量补充 | 词面召回为主，语义向量用于召回补充分支；召回结果需经预算与准入规则 |
+| 技能自进化 | 不提供 | 设计上不纳入核心功能 |
+| 侧边栏面板 | 支持 | 注册 `sidebar.panellist` 图标、`main[key=loom]` 面板与 `/loom/state` 数据路由；DSH 0.3 使用页面同源转发 |
+| 自动写入 | 支持候选捕获 | `memory_note` 用于原文捕获，写入闸门负责格式与保真校验；完整自动抽取由协议提示与捕获钩子协作完成 |
 
----
+## 3. 设计取舍
 
-## 三、两个硬约束（决定工期）
+### 3.1 本地可审计账本
 
-### 1. 插件是 `link:` 安装，Client 侧需要构建
+LOOM 的存储边界限定在本地单用户场景：L0 追加式原文归档负责可验证性，L1 SQLite 视图负责压缩、检索、关系与遗忘。第三方记忆空间与远端 provider 会将数据边界与故障域转移到外部服务，与当前的可审计与可移植目标不一致，因此不进入默认实现。
 
-现在 `loom-memory` 在 profile 里是软链。**Host 侧代码改了不用打包**，但 Client 侧（侧边栏/设置页）必须产出打包好的 `lib/client.js`——mnemon 那个文件有 962 KB。
+### 3.2 写入闸门与自动化程度
 
-也就是说：**侧边栏和设置页不是"写个组件"，而是"引入构建链"**。
+dsh-mnemon 侧重写入时自动抽取与冲突消解。LOOM 在入口保留可校验的 `must_keep` 清单、四道闸门与原文回源，优先保证写入结果可检查、可追溯。自动抽取与合并可以扩展，但不能绕过来源、置信度与保真检查。
 
-### 2. 不能在会话里重启宿主
+### 3.3 技能自进化
 
-插件模块加载后不会热更。所以每次改插件，验证都得等一次重启。
-这决定了节奏：**先写完一批，再一次重启验**，而不是改一点验一点。
+技能演化需要自动改写长期规则，并引入回测、过期与审核流程。LOOM 不将模型生成的规则直接提升为长期事实；规则、偏好与环境记忆由显式写入与人工审阅维护。
 
----
+### 3.4 插件形态与宿主耦合
 
-## 四、差距与优先级
+LOOM 由 Host 侧账本、工具与 Client 侧侧边栏/设置页组成。Host 侧改动在插件重载后生效；Client 侧需要产出打包后的 `lib/client.js`。面板数据通过宿主 HTTP 路由传递，保持与宿主 UI 的最小耦合。
 
-### P0 —— 关掉 mnemon 之前必须有
+## 4. 运行与验收要点
 
-1. **项目文档**（mnemon 的 `document_*`）
-   把"这个项目的知识"和"关于用户的事实"分开。LOOM 现在只有一个事实账本，长文档会被 AI文 的短断言规则拒绝（B1 长度上限）。
-   做法：新表 `doc` + `doc_chunk`，复用同一个 L0 与 epoch，检索仍走 bigram（可后加 embedding）。
+- 插件以 `link:` 方式安装在 profile 中时，Host 代码修改后可用新的插件进程加载；Client 打包产物需随仓库更新。
+- 会话内不能热重启宿主；插件改动按批次验证，升级或安装新版本后重启一次完成加载。
+- 热注入内容需受 `hotBytes` 限制；召回需要支持预算裁剪、词面与语义补充、有效期过滤和拒答判空。
+- 每次写入需保留 L0 原始事件，L1 拒绝或压缩失败不能删除原文。
 
-2. **自动写入**
-   现在依赖模型听话调工具。mnemon 是自动抽取。
-   做法：在 `agent/pre-step` 里做一轮**廉价判定**（用户说了"记住/以后/我们约定"），命中才让模型走 `memory_write`；不命中就不打扰。
+## 5. 与 dsh-mnemon 的差异判据
 
-### P1 —— 体验对齐
+| 判据 | LOOM 的验收方式 |
+| --- | --- |
+| 能在热注入中看到最近写入的内容 | 检查 `systemPrompt.section` 输出与 `hotBytes` 预算 |
+| 写入「记住 X」后可在下一轮召回 | 自动捕获与 `memory_write` 的写入链路可复现 |
+| 询问旧方案时可取回并标注来源 | 召回结果带 `source_event` 与置信度，并能回源 L0 |
+| 项目文档可写可查 | 文档表支持写入、检索、版本与历史 |
+| 遗忘后不再被召回 | `memory_forget` 墓碑与 epoch 整片删除生效 |
+| 侧边栏可查看、搜索与校验 | 面板状态与哈希链校验接口可用 |
+| 不依赖 mnemon 时的使用完整性 | 关闭 mnemon 后，注入、召回、写入与面板功能保持可用 |
 
-3. **设置页**（需要打包链）
-   先有 `Config` schema（schemastery 在 profile 里存在，但软链插件解析不到，需要 vendor 或改安装方式），再做 Settings section。
-
-4. **侧边栏面板**
-   列表 + 搜索 + 校验按钮。同样需要打包链。
-
-### P2 —— 锦上添花
-
-6. 语义召回：bigram 对同义改写无能为力。
-
----
-
-## 侧边栏：已查明的契约
-
-读 `@deepseek-ai/dsh-client-ui-sidebar` 的 README 与 Slot 拓扑，结论：
-
-1. 图标注册进 **root 作用域的 `sidebar.panellist`**（list 槽）：`{ id, order, label }`，组件画图标
-2. **同一个 id 去 `main` 这个 keyed 槽注册面板主体**：`{ key: <同一个 id> }`
-3. 选中图标会在 `main` 里按 key 派发；**key 缺失会抛错且不改变当前选中**
-4. Client 侧不用打包，直接写 `window.__ModuleLoader__.load({ id, factory(require) })`，
-   `require('react')` 由宿主提供
-
-**数据通道**：没走 `host.call`（Host 侧注册方式没查到），改用宿主自己的 HTTP 路由
-`webServer.register({ kind: 'exact', path: '/loom/state' })` + 前端 `fetch`。
-这条路是文档化的，不依赖猜测。
-
-**已实现**：
-- 图标注册进 `sidebar.panellist`（id `loom`，order 40）
-- 面板注册进 `main`（key `loom`）——两边 id 必须一致，缺一边选中时会抛错
-- 面板内容：总数、按类型分布、本轮注入字节、最近 50 条、哈希链状态、刷新按钮
-- Client 半的契约有单测（ModuleLoader 格式、slot 名、id/key 一致、组件可渲染）
-
-## 五、什么时候可以关掉 mnemon
-
-按这个顺序打勾，全绿就可以关：
-
-- [ ] 每轮注入的热记忆里，能看见我最近记的东西
-- [ ] 说"记住 X"，下一轮就能在注入里看到 X
-- [ ] 问"上次那个方案"，能取回且标注来源
-- [ ] 项目文档能写能查（不是只有短断言）
-- [ ] 我说"忘掉 X"，之后不再被召回
-- [ ] 侧边栏能看到、能搜、能点校验
-- [ ] 关掉 mnemon 一周，没有"它以前会自动帮我想起来"的缺失感
-
-前六条是功能，**第七条是真正的判据**。
-
----
-
-## 六、当前进度（2026-10-26 收敛）
-
-```
-✅ 原文归档（session/event，user+assistant+tool 全覆盖）
-✅ 热记忆自动注入 + 使用协议
-✅ 16 个工具 / 8 条 HTTP 路由 / 5 个面板标签 / 回合徽标
-✅ 面板可遗忘、可搜索归档、可看文档历史、可改配置、可导入导出
-✅ 文档版本化 + ZIP 记忆包 + 命令行的 export-zip / import-zip / doc-revs
-✅ 作用域（global / workspace）、Settle、Decay、关系边
-⬜ 回合记忆栏显示"本轮"（缺 session 消息 API）
-⬜ 回复旁「存入记忆」按钮（同上）
-⬜ 语义召回（需 embedding 服务）
-⛔ 多记忆空间 / 第三方 provider（设计上拒绝）
-⛔ 技能自进化 / Git 同步（不做）
-```
-
-测试：174 个（25 个测试文件），门禁 12 条。
+以上判据用于评估 LOOM 自身能力，不构成对第三方插件的兼容性承诺。具体接口与测试覆盖以仓库当前源码、CHANGELOG 与 README 为准。

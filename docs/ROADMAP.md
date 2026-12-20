@@ -43,12 +43,12 @@
 - 验收：单测全绿；`npm run eval` 一键跑通；基线与 abstain 率已进历史表。
 
 ### P1 · 数据新陈代谢自动化（约 3–5 天）—— 基本完成 2026-12-14
-- 已完成：捕获降噪（运行时指令/摘要残句过滤，清 5 条压缩噪声）；写入拒因可读（issueDetails/fix）；近似重复提示与自动合并（absorb/findDuplicates，dedupe 重复组 0）；到期闭环（due 判定只认 open 或显式截止词，done 项 supersede 成 fact，hot due=0）；`tools/tidy.mjs` 夜间规则整理脚本（VACUUM 备份 + 精确去重 + tidy.log）。
+- 已完成：捕获降噪（运行时指令/摘要残句过滤，清 5 条压缩噪声）；写入拒因可读（issueDetails/fix）；近似重复提示与自动合并（absorb/findDuplicates，dedupe 重复组 0）；到期提醒处理（due 判定只认 open 或显式截止词，done 项 supersede 成 fact，hot due=0）；`tools/tidy.mjs` 夜间规则整理脚本（VACUUM 备份 + 精确去重 + tidy.log）。
 - 待接：把 `tools/tidy.mjs` 挂到夜间自动触发（lpipe-wake / 计划任务）。
 - P1.1 自动捕获降噪：过滤纯问句/感叹/寒暄，只留可复用事实、偏好、承诺；保留原文在 L0。
 - P1.2 写入侧近似重复：写入前用 bigram+向量找 top3 相似，返回“可能重复，建议 supersede/merge/共存”，闸门拒绝带可操作改法。
 - P1.3 夜间整理任务（先规则式，不用大模型）：合并重复、给过期规则找继任、清理 cold、更新 hints；每次输出 diff 并留快照。
-- P1.4 到期闭环：完成/作废的 due 项要能 mark done，不再每天喊“到期已 1 天”。
+- P1.4 到期事项处理：完成/作废的 due 项要能 mark done，不再每天喊“到期已 1 天”。
 - 验收：手动跑一次整理后 selfcheck 的 problems/similar 清零；单测全绿；评测无明显回退（hit@1 不低于基线-1pp）。
 
 ### P2 · 混合召回 v2（约 1 周）
@@ -105,7 +105,7 @@
 
 ## 进度快照（2026-12-15 凌晨，自主推进 16 轮）
 
-- **P1 完成**：单测 449/449；`npm run eval` 四套题集 + history；捕获降噪；写入拒因可读（issueDetails/fix）；到期闭环（due=0）；`tools/tidy.mjs` 每日 23:50 Windows 计划任务自动跑（先去重+实体+连边）。
+- **P1 完成**：单测 449/449；`npm run eval` 四套题集 + history；捕获降噪；写入拒因可读（issueDetails/fix）；到期提醒处理（due=0）；`tools/tidy.mjs` 每日 23:50 Windows 计划任务自动跑（先去重+实体+连边）。
 - **P2 达标**：真实 30 题 hit@1 93.3% / hit@3 96.7% / MRR 0.958 / visible 30/30；自出 50 题 94.0/98.0/0.965；多跳 20 题 95.0/95.0/0.963；abstain 30 题 0 误答。语义服务重试；story≥0.70 高分语义放行；朴素置信度融合经网格搜索证实更差，未启用（记录在 eval/live-baseline）。
 - **P3 主体完成**：自动连 semantic 边 + 回填 16 条边；1 跳图扩展；edge 双时态有效期（schema v5，memory_link validDays）；实体/别名表（schema v6，9 个实体）；缺：别名默认词典、实体未直接进 recall 候选、PPR 多跳未做。
 - **P4 基本完成**：可编辑核心记忆块（kind=core，600B 独立预算）；健康仪表 `npm run health`；夜间 tidy 维护实体/边；`npm run proposals` 只读生成 `~/.dsh/loom/proposals.md`（同 kind 近似对 0.45–0.66、缺日期待办、入库>7天无 hints 旧条，带 id+原文片段证据），已串进 23:50 夜间计划任务。夜间 LLM 审阅值班已由原生 schedule 创建：每天 23:55 新会话读 proposals.md，只对相似度≥0.55 且确认同一件事的合并（memory_supersede，不删除），结果追加 `~/.dsh/loom/proposals-applied.log`，无建议则安静；首次 2026-12-15 23:55。A-MEM 邻域上下文更新未做（当前用写入自动连 semantic 边 + 图扩展代替；不改旧条正文以守住可审计不变量）。

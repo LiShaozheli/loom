@@ -42,7 +42,7 @@ L0 与 L1 是**并列关系**：写入闸门拒绝一条记忆，只会让它不
 - **分策热注入**：每轮注入按用途分段（规则/偏好、共同经历 `story`、到期提醒、年龄提醒、按需相关记忆、情绪相关旧事），每段有独立预算；`memory_hot` 可查看本轮实际注入内容与字节数。
 - **预算化按需召回**：`memory_recall` 先判断是否需要检索（admission）、再路由记忆类型、最后按 token 预算分配与降级（正文 → 标题 → 指针）。
 - **生命周期管理**：`memory_settle` 根据本轮使用结果调整权重；`memory_decay` / 定时调度只把条目标记为 `cold`，不删除正文；`memory_supersede` 写入新条目并将旧条目标记 `valid_to` 与继任者；`memory_forget` 单条失效但保留墓碑；`loom shred <id>` 显式删除整段原文分片。
-- **自动捕获与故事沉淀**：支持从对话中按规则提取候选记忆；`seeds` 池保存“被提到过一次的经历”，再次被提起后转为 `story`，不直接进入每轮注入。
+- **自动捕获与故事记忆**：支持从对话中按规则提取候选记忆；`seeds` 池保存“被提到过一次的经历”，再次被提起后转为 `story`，不直接进入每轮注入。
 - **可插拔后端**：存储支持 SQLite / 内存 / 自定义注册；语义召回后端可选（本地 embedding 服务或配置的兼容地址），不可用时自动回退到词面检索。
 - **可视化面板与 HTTP API**：侧边栏提供状态、记忆、归档、文档、设置五个标签；插件提供 11 条 HTTP 路由，支持面板读写、归档逐字搜索、文档历史、导出导入与诊断。
 - **迁移、备份与运维工具**：`export-zip` / `import-zip`、`doc-revs`、`epochs`、`shred`，以及 `tools/` 下的 `reindex`、`dedupe`、`tidy`、`health`、`proposals`、`vendor-sync` 等脚本。
@@ -88,7 +88,7 @@ flowchart TD
 | 写入 | `gate.js`、`ingest.js`、`capture.js`、`autocapture.js` | 四道闸门、唯一写入入口、显式/自动捕获 |
 | 存储 | `sqlite-ledger.js`、`chronicle.js`、`storage.js` | SQLite 视图层、L0 哈希链、存储后端工厂 |
 | 检索 | `admission.js`、`router.js`、`allocate.js`、`recall.js`、`semantic.js` | 三问管道、预算分配、可选语义召回 |
-| 输出 | `hot.js`、`render.js`、`seeds.js` | 热记忆分段注入、legend/plain/xml 渲染、故事沉淀 |
+| 输出 | `hot.js`、`render.js`、`seeds.js` | 热记忆分段注入、legend/plain/xml 渲染、故事记忆 |
 | 生命周期 | `settle.js`、`decay.js`、`transfer.js`、`bundle.js`、`zip.js` | 权重结算、衰减/冷标记、导出导入 |
 | 归档 | `archive.js`、`entity.js`、`edge.js` | 原文归档、实体与关系边 |
 | DSH 插件 | `packages/loom-dsh/index.js`、`client.js`、`lib/` | 18 个记忆工具、斜杠命令、系统提示注入、11 条 HTTP 路由、侧边栏面板 |

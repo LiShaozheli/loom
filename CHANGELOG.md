@@ -8,7 +8,7 @@
 - L0 原文追加式归档 + SHA-256 哈希链；L1 SQLite（claim/doc/edge/entity）与 FTS5 bigram 索引。
 - AI文 写入闸门：格式/保真/编造校验，拒绝时返回 `issueDetails` 与可读 `fix`。
 - 可编辑核心记忆块 `kind=core`（独立 600B 预算，每轮必带）。
-- 到期提醒闭环：只有 open 待办或显式截止词才进入提醒，已完成项 supersede 为 fact。
+- 到期提醒处理：只有 open 待办或显式截止词才进入提醒，已完成项 supersede 为 fact。
 
 ### 召回
 - 词面 recall（路由 + 内容 bigram 精度守卫）与本地语义召回（可换后端/地址，超时重试）。
